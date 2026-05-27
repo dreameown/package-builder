@@ -1,0 +1,11 @@
+{
+  "config_module": "nas_mm_thumbnail",
+  "request_timeout_ms": 15000,
+  "file_gateway_timeout_ms": 8000,
+  "default_max_width": 512,
+  "default_max_height": 512,
+  "completion_callback_url": "",
+  "thumbnail_store_root": "/var/lib/nas/mm-index/thumbnails",
+  "async_disk_write": true,
+  "include_base64_in_response": false
+}

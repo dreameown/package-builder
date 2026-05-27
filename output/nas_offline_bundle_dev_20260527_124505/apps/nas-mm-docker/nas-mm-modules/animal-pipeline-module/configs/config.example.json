@@ -1,0 +1,23 @@
+{
+  "config_module": "nas_mm_animal_pipe",
+  "request_timeout_ms": 30000,
+  "schema_version": "mm-module.v1",
+  "heartbeat_interval_sec": 10,
+  "heartbeat_ttl_seconds": 30,
+  "heartbeat_subject": "nas.mm.modules.heartbeat.animal-pipeline-module",
+  "file_gateway_timeout_ms": 8000,
+  "completion_callback_url": "",
+  "model_service_url": "",
+  "mm_index_url": "",
+  "mm_index_socket": "/run/nas/mm/mm-index.sock",
+  "profile_db_path": "",
+  "avatar_root": "",
+  "similarity_threshold": 0.92,
+  "max_avatars_per_profile": 8,
+  "embedding_backend": "simple",
+  "embedding_model": "",
+  "embedding_device": "cpu",
+  "embedding_local_files_only": true,
+  "embedding_strict": false,
+  "embedding_dim": 1024
+}

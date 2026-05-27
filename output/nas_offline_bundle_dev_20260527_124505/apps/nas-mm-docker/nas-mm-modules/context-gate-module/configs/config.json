@@ -1,0 +1,45 @@
+{
+  "config_module": "nas_mm_context_gate",
+  "request_timeout_ms": 30000,
+  "file_gateway_timeout_ms": 8000,
+  "log_level": "debug",
+  "llm_chat_model": "",
+  "llm_vision_model": "",
+  "llm_vision_enabled": true,
+  "llm_vision_max_image_mb": 4,
+  "llm_vision_max_edge": 1024,
+  "llm_vision_jpeg_quality": 75,
+  "rag_ingest_ext_whitelist": [
+    ".pdf",
+    ".doc",
+    ".docx",
+    ".ppt",
+    ".pptx",
+    ".xls",
+    ".xlsx",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".txt",
+    ".md"
+  ],
+  "rag_image_path_keywords": [
+    "report",
+    "invoice",
+    "sheet",
+    "table",
+    "chart",
+    "screenshot",
+    "scan",
+    "doc"
+  ],
+  "rag_image_tag_keywords": [
+    "chart",
+    "table",
+    "diagram",
+    "document",
+    "screenshot",
+    "invoice",
+    "report"
+  ]
+}

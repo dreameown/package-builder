@@ -1,0 +1,56 @@
+services:
+  nas-mm-gateway:
+    build:
+      context: ../../server-data-service/nas-mm-gateway
+
+  context-gate-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/context-gate-module
+
+  core-meta-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/core-meta-module
+
+  thumbnail-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/thumbnail-module
+
+  animal-pipeline-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/animal-pipeline-module
+
+  face-pipeline-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/face-pipeline-module
+
+  video-pipeline-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/video-pipeline-module
+
+  animal-model-service:
+    build:
+      context: ../../server-data-service/nas-mm-modules/animal-model-service
+
+  face-model-service:
+    build:
+      context: ../../server-data-service/nas-mm-modules/face-model-service
+
+  mm-index-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/mm-index-module
+
+  text-index-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/text-index-module
+
+  memory-index-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/memory-index-module
+
+  doc-ocr-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/doc-ocr-module
+
+  doc-postprocess-module:
+    build:
+      context: ../../server-data-service/nas-mm-modules/doc-postprocess-module

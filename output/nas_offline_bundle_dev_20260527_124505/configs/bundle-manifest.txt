@@ -1,0 +1,5 @@
+bundle_name=nas_offline_bundle_dev_20260527_124505
+bundle_profile=dev
+bundle_commit=41b944e
+bundle_build_time=2026-05-27T04:45:05Z
+

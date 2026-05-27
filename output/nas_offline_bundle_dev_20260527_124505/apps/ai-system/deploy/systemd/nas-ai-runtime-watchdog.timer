@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic NAS AI runtime health check (llm + embed)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

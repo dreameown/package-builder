@@ -1,0 +1,19 @@
+[Unit]
+Description=NAS Playback Control Module
+After=network-online.target nas-root.service
+Wants=network-online.target
+Requires=nas-root.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/nas/nas.env
+# Wait until nas-config serves the required module config, not just until
+# the socket path exists. A stale/unready socket can otherwise make the module
+# start from an obsolete local config.
+ExecStartPre=/bin/bash -lc 'sock="${NAS_RUN_DIR:-/run/nas}/nas-config.sock"; for i in $(seq 1 60); do curl -fsS --max-time 2 --unix-socket "$sock" "http://unix/v1/config/nas_playback_control" | grep -q exists.:true && exit 0; sleep 1; done; echo "nas-config module nas_playback_control not ready" >&2; exit 1'
+ExecStart=/opt/nas-stack/apps/playback-control/bin/playback-control -config /etc/nas/playback-control/config.json
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

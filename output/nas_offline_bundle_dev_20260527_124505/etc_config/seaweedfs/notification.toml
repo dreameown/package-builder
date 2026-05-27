@@ -1,0 +1,24 @@
+# SeaweedFS filer notification config (NAS managed).
+# All network endpoints are expected to be injected by nas_all_in_one.
+
+[notification.log]
+enabled = false
+
+[notification.kafka]
+enabled = false
+hosts = []
+topic = ""
+offsetFile = "/tank/seaweedfs/notification-kafka.offset"
+offsetSaveIntervalSeconds = 10
+
+[notification.webhook]
+enabled = false
+endpoint = ""
+path_prefixes = ["/users", "/groups"]
+bearer_token = ""
+timeout_seconds = 10
+max_retries = 3
+backoff_seconds = 3
+max_backoff_seconds = 30
+workers = 5
+buffer_size = 10000

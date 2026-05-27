@@ -1,0 +1,17 @@
+{
+  "default_accel": "cpu",
+  "task_accel": {
+    "chat": "cpu",
+    "embed": "cpu",
+    "transcribe": "cpu",
+    "vision": "cpu",
+    "rerank": "cpu"
+  },
+  "task_model": {
+    "chat": "qwen3.6-flash",
+    "embed": "BAAI/bge-m3",
+    "transcribe": "whisper-1",
+    "vision": "qwen3.6-flash",
+    "rerank": "bge-reranker-v2-m3"
+  }
+}

@@ -1,0 +1,8 @@
+[Unit]
+Description=NAS AI stack target (runtime + gateway + workers)
+# Use Wants= (not Requires=) so boot is never blocked by runtime startup.
+Wants=nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service
+After=network-online.target
+
+[Install]
+WantedBy=multi-user.target

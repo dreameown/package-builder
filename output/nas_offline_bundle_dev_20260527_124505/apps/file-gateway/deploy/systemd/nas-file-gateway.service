@@ -1,0 +1,16 @@
+[Unit]
+Description=NAS File Gateway Module
+After=network-online.target nas-root.service
+Wants=network-online.target
+Requires=nas-root.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/nas/nas.env
+ExecStartPre=/bin/bash -lc 'sock="${NAS_RUN_DIR:-/run/nas}/nas-config.sock"; for i in $(seq 1 60); do curl -fsS --max-time 2 --unix-socket "$sock" "http://unix/v1/config/nas_file_gateway" | grep -q exists.:true && exit 0; sleep 1; done; echo "nas-config module nas_file_gateway not ready" >&2; exit 1'
+ExecStart=/opt/nas-stack/apps/file-gateway/bin/file-gateway -config /etc/nas/file-gateway/config.json
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

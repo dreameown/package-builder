@@ -1,0 +1,21 @@
+[Unit]
+Description=NAS AI gateway (OpenAI-compatible HTTP)
+After=network-online.target
+Wants=network-online.target
+PartOf=nas-ai-stack.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Wait for Docker daemon before starting gateway.
+# The gateway itself does not need Docker, but the upstream runtimes (llama.cpp/Infinity)
+# that the gateway proxies to are inside Docker, so Docker must be alive.
+EnvironmentFile=-/opt/nas-ai-module/config/runtime.env
+WorkingDirectory=/opt/nas-ai-module
+ExecStart=/usr/local/bin/nas-error-log-wrapper --module nas-ai-gateway -- /opt/nas-ai-module/bin/gateway
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=nas-ai-stack.target

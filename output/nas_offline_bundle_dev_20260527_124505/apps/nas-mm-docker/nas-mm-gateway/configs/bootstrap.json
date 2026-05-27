@@ -1,0 +1,13 @@
+{
+    "config_center": {
+      "socket_path": "/run/nas/nas-config.sock",
+      "module": "nas_mm_gateway",
+      "timeout_ms": 5000
+    },
+    "project": {
+      "default_config_file": "./configs/project.default.json",
+      "index_config_file": "./configs/index.module-configs.full.json"
+    }
+  }
+  
+  
