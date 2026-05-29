@@ -1,4 +1,0 @@
-paddleocr
-openpyxl
-xlrd
-pymupdf

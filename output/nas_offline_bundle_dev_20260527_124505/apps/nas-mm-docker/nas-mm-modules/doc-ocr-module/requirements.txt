@@ -1,6 +1,0 @@
-paddleocr
-docling
-openpyxl
-xlrd
-# mineru[core]  # enable once MinerU package is available in your environment
-

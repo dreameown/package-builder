@@ -1,1 +1,0 @@
-{"version":3,"file":"contextService.d.ts","sourceRoot":"","sources":["../../src/services/contextService.ts"],"names":[],"mappings":"AAAA,OAAO,EAAE,QAAQ,EAAE,aAAa,EAAE,MAAM,UAAU,CAAC;AAcnD,wBAAgB,kBAAkB,CAChC,OAAO,GAAE,QAAQ,EAAO,EACxB,MAAM,GAAE,aAAkB,GACzB;IAAE,KAAK,EAAE,QAAQ,EAAE,CAAC;IAAC,aAAa,EAAE,MAAM,CAAC;IAAC,WAAW,EAAE,MAAM,CAAA;CAAE,CAqBnE"}

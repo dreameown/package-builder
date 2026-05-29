@@ -1,9 +1,0 @@
-{
-  "config_module": "nas_mm_index",
-  "db_path": "/var/lib/nas/mm-index/mm-index.db",
-  "storage_backend": "qdrant",
-  "qdrant_collection_prefix": "mmidx",
-  "embedding_dim": 1024,
-  "soft_delete_grace_seconds": 86400,
-  "audit_log_path": "/var/lib/nas/mm-index/audit.log"
-}
