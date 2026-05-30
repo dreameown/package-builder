@@ -1,0 +1,111 @@
+{
+  "contract_version": 1,
+  "scope": "nas-device",
+  "description": "Machine-readable database and vector-store update contract for NAS-side modules packaged by build_package.",
+  "module_update_policy": {
+    "fresh_install": "Run the module clean init script before first service start.",
+    "version_upgrade": "Package and run only the owning module's update scripts for versions newer than the installed module schema version.",
+    "runtime": "Runtime services must not create tables, alter tables, create Qdrant collections, or create Qdrant payload indexes as side effects.",
+    "state_tracking": "Install/upgrade tooling records applied module schema versions outside service runtime state, under the system upgrade state path."
+  },
+  "nas_modules": [
+    {
+      "module": "nexusgen-server",
+      "datastores": ["sqlite"],
+      "schema_state_key": "nexusgen_server.sqlite",
+      "clean_init": "nexusgen-server/init.sh",
+      "clean_schema": "nexusgen-server/schema.sql",
+      "updates_dir": "nexusgen-server/updates"
+    },
+    {
+      "module": "download-manager",
+      "datastores": ["sqlite"],
+      "schema_state_key": "download_manager.sqlite",
+      "clean_init": "download-manager/init.sh",
+      "clean_schema": "download-manager/schema.sql",
+      "updates_dir": "download-manager/updates"
+    },
+    {
+      "module": "file-index",
+      "datastores": ["sqlite"],
+      "schema_state_key": "file_index.sqlite",
+      "clean_init": "file-index/init.sh",
+      "clean_schema": "file-index/schema.sql",
+      "updates_dir": "file-index/updates"
+    },
+    {
+      "module": "acl",
+      "datastores": ["sqlite"],
+      "schema_state_key": "acl.sqlite",
+      "clean_init": "acl/init.sh",
+      "clean_schema": "acl/schema.sql",
+      "updates_dir": "acl/updates"
+    },
+    {
+      "module": "mm-gateway-index-state",
+      "datastores": ["sqlite"],
+      "schema_state_key": "mm_gateway_index_state.sqlite",
+      "clean_init": "mm-gateway-index-state/init.sh",
+      "clean_schema": "mm-gateway-index-state/schema.sql",
+      "updates_dir": "mm-gateway-index-state/updates"
+    },
+    {
+      "module": "mm-index",
+      "datastores": ["sqlite", "qdrant"],
+      "schema_state_key": "mm_index",
+      "clean_init": "mm-index/init.sh",
+      "clean_schema": "mm-index/schema.sql",
+      "qdrant_init": "mm-index/init-qdrant.sh",
+      "updates_dir": "mm-index/updates",
+      "qdrant_updates_dir": "mm-index/qdrant-updates",
+      "qdrant_collections": ["mmidx_face", "mmidx_object", "mmidx_image_global"]
+    },
+    {
+      "module": "text-index",
+      "datastores": ["sqlite", "qdrant"],
+      "schema_state_key": "text_index",
+      "clean_init": "text-index/init.sh",
+      "clean_schema": "text-index/schema.sql",
+      "qdrant_init": "text-index/init-qdrant.sh",
+      "updates_dir": "text-index/updates",
+      "qdrant_updates_dir": "text-index/qdrant-updates",
+      "qdrant_collections": ["mmidx_text_summary", "mmidx_text_chunk"]
+    },
+    {
+      "module": "memory-index",
+      "datastores": ["sqlite"],
+      "schema_state_key": "memory_index.sqlite",
+      "clean_init": "memory-index/init.sh",
+      "clean_schema": "memory-index/schema.sql",
+      "updates_dir": "memory-index/updates"
+    },
+    {
+      "module": "face-pipeline",
+      "datastores": ["sqlite"],
+      "schema_state_key": "face_pipeline.sqlite",
+      "clean_init": "face-pipeline/init.sh",
+      "clean_schema": "face-pipeline/schema.sql",
+      "updates_dir": "face-pipeline/updates"
+    },
+    {
+      "module": "animal-pipeline",
+      "datastores": ["sqlite"],
+      "schema_state_key": "animal_pipeline.sqlite",
+      "clean_init": "animal-pipeline/init.sh",
+      "clean_schema": "animal-pipeline/schema.sql",
+      "updates_dir": "animal-pipeline/updates"
+    }
+  ],
+  "cloud_modules": [
+    {
+      "module": "center-auth",
+      "owner": "nas_center/center-auth",
+      "policy": "The independent cloud project may run its own Drizzle push or migrate commands."
+    },
+    {
+      "module": "center-app-store",
+      "owner": "nas_center/center-app-store",
+      "policy": "The independent cloud project may run its own Drizzle push or migrate commands."
+    }
+  ]
+}

@@ -138,32 +138,50 @@ main() {
 
   optimize_collection "${prefix}_face" \
     "${visibility_fields[@]}" \
+    "visibility_tokens:keyword" \
+    "acl_epoch:integer" \
     "asset_id:keyword" \
     "segment_id:keyword" \
     "embedding_id:keyword" \
     "collection:keyword" \
-    "model_version:keyword"
+    "model_version:keyword" \
+    "file_path:keyword" \
+    "path:keyword" \
+    "is_image:bool"
 
   optimize_collection "${prefix}_object" \
     "${visibility_fields[@]}" \
+    "visibility_tokens:keyword" \
+    "acl_epoch:integer" \
     "asset_id:keyword" \
     "segment_id:keyword" \
     "embedding_id:keyword" \
     "collection:keyword" \
-    "model_version:keyword"
+    "model_version:keyword" \
+    "file_path:keyword" \
+    "path:keyword" \
+    "is_image:bool"
 
   optimize_collection "${prefix}_image_global" \
     "${visibility_fields[@]}" \
+    "visibility_tokens:keyword" \
+    "acl_epoch:integer" \
     "asset_id:keyword" \
     "segment_id:keyword" \
     "embedding_id:keyword" \
     "collection:keyword" \
-    "model_version:keyword"
+    "model_version:keyword" \
+    "file_path:keyword" \
+    "path:keyword" \
+    "is_image:bool"
 
   optimize_collection "${prefix}_text_summary" \
     "${visibility_fields[@]}" \
     "file_id:keyword" \
     "path:keyword" \
+    "name:keyword" \
+    "visibility_tokens:keyword" \
+    "acl_epoch:integer" \
     "vector_kind:keyword" \
     "index_tier:keyword" \
     "deep_index_available:bool"
@@ -172,6 +190,9 @@ main() {
     "${visibility_fields[@]}" \
     "file_id:keyword" \
     "path:keyword" \
+    "name:keyword" \
+    "visibility_tokens:keyword" \
+    "acl_epoch:integer" \
     "vector_kind:keyword" \
     "index_tier:keyword" \
     "deep_index_available:bool"

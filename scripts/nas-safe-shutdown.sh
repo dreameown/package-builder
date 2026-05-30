@@ -6,6 +6,7 @@ set -u
 # bound to nas-safe-shutdown.service ExecStop during poweroff/reboot/halt.
 
 UNIT_TIMEOUT_S="${NAS_SHUTDOWN_UNIT_TIMEOUT_S:-120}"
+SYSTEM_SHUTTING_DOWN=0
 
 log() {
   echo "[nas-safe-shutdown] $*"
@@ -24,6 +25,13 @@ unit_known() {
   systemctl cat "$unit" >/dev/null 2>&1 || systemctl status "$unit" >/dev/null 2>&1
 }
 
+system_is_shutting_down() {
+  systemctl is-system-running 2>/dev/null | grep -qx 'stopping' && return 0
+  systemctl list-jobs --no-legend --no-pager 2>/dev/null \
+    | awk '{print $2}' \
+    | grep -Eq '^(shutdown|reboot|halt|kexec)\.target$'
+}
+
 stop_units() {
   local label="$1"
   shift || true
@@ -37,6 +45,14 @@ stop_units() {
   done
 
   (( ${#units[@]} > 0 )) || return 0
+
+  if (( SYSTEM_SHUTTING_DOWN )); then
+    log "queueing ${label} stop during shutdown: ${units[*]}"
+    if ! systemctl stop --no-block "${units[@]}"; then
+      warn "failed to queue stop for ${label}: ${units[*]}"
+    fi
+    return 0
+  fi
 
   log "stopping ${label}: ${units[*]}"
   if ! timeout "${UNIT_TIMEOUT_S}" systemctl stop "${units[@]}"; then
@@ -76,6 +92,10 @@ main() {
   fi
 
   log "starting graceful shutdown sequence"
+  if system_is_shutting_down; then
+    SYSTEM_SHUTTING_DOWN=1
+    log "system shutdown detected; queueing systemctl stop requests without waiting"
+  fi
 
   stop_pm2_apps
 
@@ -99,8 +119,8 @@ main() {
 
   # Keep queue/vector stores alive until index writers have stopped.
   stop_units "queue and vector stores" \
-    qdrant.service \
-    nats.service
+    nas-infra-qdrant.service \
+    nas-infra-nats.service
 
   mapfile -t seaweed_mount_units < <(list_units 'seaweedfs-*-mount.service')
   stop_units "SeaweedFS mounts" "${seaweed_mount_units[@]:-}"

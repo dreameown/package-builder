@@ -5,7 +5,6 @@ services:
     image: app-hello-docker:local
     container_name: app-hello-docker
     restart: unless-stopped
-    network_mode: host
     environment:
       # Component identity in registry
       APP_COMPONENT_ID: app.hello-docker
@@ -14,11 +13,10 @@ services:
       NAS_CONFIG_SOCKET: /run/nas/nas-config.sock
       NAS_RUN_DIR: /run/nas
       # Runtime endpoint to publish
-      APP_LISTEN_ADDR: "127.0.0.1:19199"
+      APP_LISTEN_ADDR: ""
       APP_TTL_SECONDS: "30"
       APP_TIMEOUT_MS: "2000"
       # Optional: publish a unix socket endpoint too
       APP_UNIX_SOCKET: "/run/nas/apps/hello-docker.sock"
     volumes:
       - /run/nas:/run/nas
-

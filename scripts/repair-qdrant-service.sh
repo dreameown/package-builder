@@ -6,51 +6,14 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   exit 1
 fi
 
-cat > /usr/local/sbin/nas-start-qdrant <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-
-http="${NAS_QDRANT_HTTP_ADDR:-127.0.0.1:6333}"
-host="${http%:*}"
-port="${http##*:}"
-
-if [[ "$http" == "$port" ]]; then
-  host="127.0.0.1"
+if [[ -x /usr/local/sbin/nas-disable-host-infra-autostart ]]; then
+  /usr/local/sbin/nas-disable-host-infra-autostart || true
+else
+  systemctl disable --now qdrant.service >/dev/null 2>&1 || true
 fi
-if [[ -z "$port" || "$port" == "$http" ]]; then
-  port="6333"
-fi
-
-export QDRANT__STORAGE__STORAGE_PATH="${QDRANT__STORAGE__STORAGE_PATH:-/var/lib/nas/qdrant}"
-export QDRANT__SERVICE__HOST="$host"
-export QDRANT__SERVICE__HTTP_PORT="$port"
-
-mkdir -p "$QDRANT__STORAGE__STORAGE_PATH"
-exec /usr/local/bin/qdrant
-EOF
-chmod +x /usr/local/sbin/nas-start-qdrant
-
-cat > /etc/systemd/system/qdrant.service <<'EOF'
-[Unit]
-Description=Qdrant Vector DB
-After=network.target
-
-[Service]
-Type=simple
-EnvironmentFile=-/etc/nas/nas.env
-Environment=QDRANT__STORAGE__STORAGE_PATH=/var/lib/nas/qdrant
-ExecStart=/usr/local/sbin/nas-start-qdrant
-StandardOutput=journal
-StandardError=journal
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
 
 systemctl daemon-reload
-systemctl enable --now qdrant.service
-systemctl restart qdrant.service
+systemctl enable --now nas-infra-qdrant.service
+systemctl restart nas-infra-qdrant.service
 
-echo "qdrant.service repaired. Check with: systemctl status qdrant.service --no-pager"
+echo "nas-infra-qdrant.service repaired. Check with: systemctl status nas-infra-qdrant.service --no-pager"

@@ -25,14 +25,14 @@ apply_source_profile_defaults() {
       : "${GOPROXY:=https://goproxy.cn}"
       : "${GOSUMDB:=off}"
       : "${MM_TORCH_INDEX_URL:=https://mirrors.aliyun.com/pytorch-wheels/cpu/}"
-      : "${MM_DOCKER_ALPINE_IMAGE:=docker.m.daocloud.io/library/alpine:3.20}"
-      : "${MM_DOCKER_PYTHON_IMAGE:=docker.m.daocloud.io/library/python:3.11-slim}"
-      : "${MM_DOCKER_DEBIAN_IMAGE:=docker.m.daocloud.io/library/debian:bookworm-slim}"
+      : "${MM_DOCKER_ALPINE_IMAGE:=alpine:3.20}"
+      : "${MM_DOCKER_PYTHON_IMAGE:=python:3.11-slim}"
+      : "${MM_DOCKER_DEBIAN_IMAGE:=debian:bookworm-slim}"
       : "${MM_DOCKER_APT_MIRROR:=mirrors.tuna.tsinghua.edu.cn}"
       : "${MM_DOCKER_ALPINE_MIRROR:=https://mirrors.aliyun.com/alpine}"
       : "${MM_DOCKER_PIP_INDEX_URL:=https://pypi.tuna.tsinghua.edu.cn/simple}"
       : "${MM_DOCKER_TORCH_INDEX_URL:=https://mirrors.aliyun.com/pytorch-wheels/cpu/}"
-      : "${AI_LLM_BUILD_BASE_IMAGE:=docker.m.daocloud.io/library/ubuntu:24.04}"
+      : "${AI_LLM_BUILD_BASE_IMAGE:=ubuntu:24.04}"
       : "${AI_LLM_BUILD_APT_MIRROR:=http://mirrors.aliyun.com/ubuntu}"
       ;;
     global|overseas|official)

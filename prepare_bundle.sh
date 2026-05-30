@@ -102,7 +102,7 @@ export COPYFILE_DISABLE=1
 
 mkdir -p "$OUT_DIR"
 rm -rf "$BUNDLE_DIR"
-mkdir -p "$BUNDLE_DIR"/{downloads,bin,apps,scripts,configs,etc_config}
+mkdir -p "$BUNDLE_DIR"/{downloads,bin,apps,scripts,configs,etc_config,db-init}
 mkdir -p "$BUILD_DIR/downloads"
 
 # Layer 1: committed release pins (no implicit GitHub "latest").
@@ -119,8 +119,6 @@ fi
 TARGET_OS="${TARGET_OS:-linux}"
 TARGET_ARCHS="${TARGET_ARCHS:-amd64 arm64}"
 NAS_INDEX_PACKAGE_PY_WORKER_BINS="${NAS_INDEX_PACKAGE_PY_WORKER_BINS:-0}"
-NAS_INDEX_SYSTEM_DIR="$ROOT_DIR/server-data-service/nas-index-system"
-ENABLE_NAS_INDEX_SYSTEM="${ENABLE_NAS_INDEX_SYSTEM:-auto}"
 REQUIRE_WEB_ASSETS="${REQUIRE_WEB_ASSETS:-1}"
 MM_TORCH_PRELOAD_WHEELS="${MM_TORCH_PRELOAD_WHEELS:-0}"
 MM_TORCH_INDEX_URL="${MM_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}"
@@ -136,30 +134,9 @@ MM_DOCKER_FORCE_REBUILD_ANIMAL_MODEL="${MM_DOCKER_FORCE_REBUILD_ANIMAL_MODEL:-0}
 log() { echo "[prepare] $*"; }
 warn() { echo "[prepare][warn] $*" >&2; }
 
-is_nas_index_enabled() {
-  case "$ENABLE_NAS_INDEX_SYSTEM" in
-    1|true|TRUE|yes|YES|on|ON) return 0 ;;
-    0|false|FALSE|no|NO|off|OFF) return 1 ;;
-    auto|AUTO|"")
-      [[ -d "$NAS_INDEX_SYSTEM_DIR" ]] && return 0
-      return 1
-      ;;
-    *)
-      warn "invalid ENABLE_NAS_INDEX_SYSTEM=$ENABLE_NAS_INDEX_SYSTEM, fallback to auto"
-      [[ -d "$NAS_INDEX_SYSTEM_DIR" ]] && return 0
-      return 1
-      ;;
-  esac
-}
-
 clean_before_bundle() {
-  log "clean enabled: removing old bundle outputs and nas-index build caches"
+  log "clean enabled: removing old bundle outputs"
   rm -rf "$OUT_DIR"/nas_offline_bundle* 2>/dev/null || true
-  rm -rf "$ROOT_DIR/server-data-service/nas-index-system/dist" 2>/dev/null || true
-  rm -rf "$ROOT_DIR/server-data-service/nas-index-system/.venv-nuitka" 2>/dev/null || true
-  rm -f "$ROOT_DIR/server-data-service/nas-index-system/bin/content-worker" \
-        "$ROOT_DIR/server-data-service/nas-index-system/bin/embedding-worker" \
-        "$ROOT_DIR/server-data-service/nas-index-system/bin/thumbnail-worker" 2>/dev/null || true
   if [[ "${PURGE_DOWNLOAD_CACHE}" == "1" ]]; then
     log "PURGE_DOWNLOAD_CACHE=1: removing build_package/downloads/*.tar.gz and model cache files"
     rm -f "$BUILD_DIR/downloads/"*.tar.gz \
@@ -178,7 +155,7 @@ if [[ "${CLEAN_BUILD}" == "1" ]]; then
 fi
 # clean_before_bundle may remove current $BUNDLE_DIR (it clears old bundles),
 # so always recreate the working bundle dirs after clean step.
-mkdir -p "$BUNDLE_DIR"/{downloads,bin,apps,scripts,configs,etc_config}
+mkdir -p "$BUNDLE_DIR"/{downloads,bin,apps,scripts,configs,etc_config,db-init}
 mkdir -p "$BUILD_DIR/downloads"
 log "bundle git commit: ${PACKAGE_GIT_COMMIT}"
 log "bundle build time: ${PACKAGE_BUILD_TIME}"
@@ -274,6 +251,25 @@ write_nas_env_config() {
   write_kv_line "$dst" "NAS_AUTHD_V2_WEBAUTHN_RP_NAME" "$(quote_env_value "${NAS_AUTHD_V2_WEBAUTHN_RP_NAME:-NexusGen NAS}")"
   write_kv_line "$dst" "NAS_AUTHD_V2_WEBAUTHN_ORIGIN" "${NAS_AUTHD_V2_WEBAUTHN_ORIGIN:-https://nas-fe.nexusgen.net}"
   write_kv_line "$dst" "NAS_AUTHD_LAN_ADMIN_TOKEN" "${NAS_AUTHD_LAN_ADMIN_TOKEN:-}"
+  write_kv_line "$dst" "NAS_DEBUG_SEARCH_TIMING" "${NAS_DEBUG_SEARCH_TIMING:-1}"
+  write_kv_line "$dst" "NAS_CONFIG_DIR" "/etc/nas"
+  write_kv_line "$dst" "NAS_SECRETS_DIR" "/secret"
+  write_kv_line "$dst" "NAS_STATE_DIR" "/var/lib/nas"
+  write_kv_line "$dst" "NAS_LOG_DIR" "/var/log/nas"
+  write_kv_line "$dst" "NAS_RUN_DIR" "/run/nas"
+  write_kv_line "$dst" "NAS_IDENTITY_ROOT" "/var/lib/nas/identity"
+  write_kv_line "$dst" "NAS_INIT_ROOT" "/var/lib/nas-init"
+  write_kv_line "$dst" "NAS_STORAGED_CONFIG_PATH" "/etc/nas/nas_storaged.json"
+  write_kv_line "$dst" "NAS_WEED_MOUNT_HOST" "/data/tank"
+  write_kv_line "$dst" "NAS_AI_MODELS_REL" "system/nas-ai/models"
+  write_kv_line "$dst" "NAS_AI_WORKSPACE_REL" "system/nas-ai/workspace"
+  write_kv_line "$dst" "NAS_AI_MODEL_ROOT_HOST" "/data/tank/system/nas-ai/models"
+  write_kv_line "$dst" "NAS_AI_WORKSPACE_ROOT_HOST" "/data/tank/system/nas-ai/workspace"
+  write_kv_line "$dst" "NAS_AI_MODEL_DIR" "/data/tank/system/nas-ai/models"
+  write_kv_line "$dst" "NAS_INDEX_PATH_STRIP_PREFIX" "/data/tank"
+  write_kv_line "$dst" "NAS_DOCKER_DATA_DISK_SOURCE" "/data/tank"
+  write_kv_line "$dst" "NAS_DOCKER_DATA_DISK_MOUNT_TARGET" "/data/tank"
+  write_kv_line "$dst" "NAS_DOCKER_WORKSPACE_ROOT" "/data/tank/nas-workspaces"
 }
 
 mm_platform_to_go() {
@@ -392,196 +388,7 @@ build_mm_runtime_binaries() {
 }
 
 ensure_mm_docker_images_cached() {
-  local mm_root="$1"
-  local compose_file="$mm_root/docker-compose.yml"
-  local cache_dir="$BUILD_DIR/downloads/mm_docker_images"
-  local bundle_images_dir="$mm_root/images"
-  local need_build=0
-  local need_docker=0
-  local docker_ready=0
-  local force_rebuild="${MM_DOCKER_FORCE_REBUILD_IMAGES:-0}"
-  local force_rebuild_animal_model="${MM_DOCKER_FORCE_REBUILD_ANIMAL_MODEL:-0}"
-  local image_os_arch
-  local item service image tar_name tar_path
-  local missing_services=()
-  local blocked_services=()
-  local targets=(
-    "nas-mm-gateway|nas-mm-gateway:local"
-    "context-gate-module|context-gate-module:local"
-    "core-meta-module|core-meta-module:local"
-    "animal-pipeline-module|animal-pipeline-module:local"
-    "animal-model-service|animal-model-service:local"
-    "thumbnail-module|thumbnail-module:local"
-    "video-pipeline-module|video-pipeline-module:local"
-    "face-pipeline-module|face-pipeline-module:local"
-    "face-model-service|face-model-service:local"
-    "mm-index-module|mm-index-module:local"
-    "text-index-module|text-index-module:local"
-    "memory-index-module|memory-index-module:local"
-    "doc-ocr-module|doc-ocr-module:local"
-    "doc-postprocess-module|doc-postprocess-module:local"
-  )
-
-  thumbnail_image_has_video_support() {
-    local image="$1"
-    docker image inspect "$image" >/dev/null 2>&1 || return 1
-    docker run --rm --entrypoint sh "$image" -lc '
-      command -v ffmpeg >/dev/null &&
-      strings /opt/thumbnail-module/thumbnail-module | grep -Eq "decode video frame|owner_user_id is required for video"
-    ' >/dev/null 2>&1
-  }
-
-  if [[ "${MM_DOCKER_PACKAGE_IMAGES}" != "1" ]]; then
-    log "skip nas-mm docker image packaging (MM_DOCKER_PACKAGE_IMAGES=${MM_DOCKER_PACKAGE_IMAGES})"
-    return 0
-  fi
-
-  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    docker_ready=1
-  fi
-
-  mkdir -p "$cache_dir" "$bundle_images_dir"
-
-  for item in "${targets[@]}"; do
-    service="${item%%|*}"
-    image="${item##*|}"
-    tar_name="${image//[:\/]/_}.tar"
-    tar_path="$cache_dir/$tar_name"
-
-    if [[ "$force_rebuild" == "1" ]]; then
-      if [[ "$service" == "animal-model-service" && "$force_rebuild_animal_model" != "1" ]]; then
-        if [[ "$docker_ready" == "1" ]] && docker image inspect "$image" >/dev/null 2>&1; then
-          image_os_arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)"
-          if [[ "$image_os_arch" == "$MM_DOCKER_IMAGE_PLATFORM" ]]; then
-            log "skip force rebuild for heavy image: $image ($image_os_arch)"
-            continue
-          fi
-        fi
-      fi
-      need_build=1
-      need_docker=1
-      missing_services+=( "$service" )
-      continue
-    fi
-
-    if [[ "$docker_ready" == "1" ]] && docker image inspect "$image" >/dev/null 2>&1; then
-      image_os_arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)"
-      if [[ "$image_os_arch" == "$MM_DOCKER_IMAGE_PLATFORM" ]]; then
-        if [[ "$service" == "thumbnail-module" ]] && ! thumbnail_image_has_video_support "$image"; then
-          warn "local image $image lacks ffmpeg or video thumbnail support, will rebuild"
-          if [[ "${MM_DOCKER_ALLOW_DOWNLOAD}" != "1" ]]; then
-            blocked_services+=( "$service" )
-          else
-            need_build=1
-            need_docker=1
-            missing_services+=( "$service" )
-          fi
-          continue
-        fi
-        log "reuse local image: $image ($image_os_arch)"
-        continue
-      fi
-      warn "local image arch mismatch for $image: $image_os_arch (need $MM_DOCKER_IMAGE_PLATFORM), will rebuild/cache-load"
-    fi
-
-    if [[ -s "$tar_path" ]]; then
-      if [[ "$docker_ready" == "1" ]]; then
-        log "load cached image tar: $tar_path"
-        docker load -i "$tar_path" >/dev/null
-        if docker image inspect "$image" >/dev/null 2>&1; then
-          image_os_arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)"
-          if [[ "$image_os_arch" == "$MM_DOCKER_IMAGE_PLATFORM" ]]; then
-            if [[ "$service" == "thumbnail-module" ]] && ! thumbnail_image_has_video_support "$image"; then
-              warn "cached image $image lacks ffmpeg or video thumbnail support, will rebuild"
-              if [[ "${MM_DOCKER_ALLOW_DOWNLOAD}" != "1" ]]; then
-                blocked_services+=( "$service" )
-              else
-                need_build=1
-                need_docker=1
-                missing_services+=( "$service" )
-              fi
-              continue
-            fi
-            continue
-          fi
-          warn "cached image arch mismatch for $image: $image_os_arch (need $MM_DOCKER_IMAGE_PLATFORM), will rebuild"
-        fi
-      else
-        continue
-      fi
-      warn "cached tar did not provide usable image $image, will rebuild $service"
-    fi
-
-    if [[ "${MM_DOCKER_ALLOW_DOWNLOAD}" != "1" ]]; then
-      blocked_services+=( "$service" )
-      continue
-    fi
-
-    need_build=1
-    need_docker=1
-    missing_services+=( "$service" )
-  done
-
-  if (( ${#blocked_services[@]} > 0 )); then
-    echo "[prepare] mm image download/build is disabled (MM_DOCKER_ALLOW_DOWNLOAD=${MM_DOCKER_ALLOW_DOWNLOAD})" >&2
-    echo "[prepare] missing images without local/cache for services: ${blocked_services[*]}" >&2
-    echo "[prepare] fix options:" >&2
-    echo "  1) set --mm-image-download 1 (or MM_DOCKER_ALLOW_DOWNLOAD=1)" >&2
-    echo "  2) pre-seed cache tar files under $cache_dir" >&2
-    echo "  3) disable image packaging: MM_DOCKER_PACKAGE_IMAGES=0" >&2
-    exit 1
-  fi
-
-  if [[ "$need_docker" == "1" && "$docker_ready" != "1" ]]; then
-    echo "[prepare] docker is required to build missing mm images for platform ${MM_DOCKER_IMAGE_PLATFORM}" >&2
-    echo "[prepare] fix options:" >&2
-    echo "  1) start/install docker and rerun prepare_bundle.sh" >&2
-    echo "  2) pre-seed cache tar files under $cache_dir" >&2
-    echo "  3) disable image packaging: MM_DOCKER_PACKAGE_IMAGES=0" >&2
-    exit 1
-  fi
-
-  if [[ "$need_build" == "1" ]]; then
-    if [[ " ${missing_services[*]} " == *" face-model-service "* ]]; then
-      local face_base="${MM_DOCKER_FACE_MODEL_BASE_IMAGE:-face-model-service-base:local}"
-      if ! docker image inspect "$face_base" >/dev/null 2>&1; then
-        log "building face model base image: $face_base"
-        docker build \
-          --build-arg "APT_MIRROR=${MM_DOCKER_APT_MIRROR:-}" \
-          --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
-          --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
-          -f "$mm_root/nas-mm-modules/face-model-service/Dockerfile.base" \
-          -t "$face_base" \
-          "$mm_root/nas-mm-modules/face-model-service"
-      fi
-    fi
-    log "building nas-mm docker images for missing services: ${missing_services[*]} (platform=$MM_DOCKER_IMAGE_PLATFORM)"
-    (
-      cd "$mm_root"
-      DOCKER_DEFAULT_PLATFORM="$MM_DOCKER_IMAGE_PLATFORM" docker compose -f "$compose_file" build "${missing_services[@]}"
-    )
-  fi
-
-  for item in "${targets[@]}"; do
-    image="${item##*|}"
-    tar_name="${image//[:\/]/_}.tar"
-    tar_path="$cache_dir/$tar_name"
-    docker image inspect "$image" >/dev/null 2>&1 || {
-      echo "[prepare] expected image missing after prepare: $image" >&2
-      exit 1
-    }
-    image_os_arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)"
-    if [[ "$image_os_arch" != "$MM_DOCKER_IMAGE_PLATFORM" ]]; then
-      echo "[prepare] image platform mismatch: $image is $image_os_arch, expected $MM_DOCKER_IMAGE_PLATFORM" >&2
-      exit 1
-    fi
-    log "cache/save image: $image -> $tar_path"
-    docker save -o "$tar_path" "$image"
-  done
-
-  rm -rf "$bundle_images_dir"
-  mkdir -p "$bundle_images_dir"
-  safe_copy "$cache_dir/." "$bundle_images_dir/"
+  log "skip prebuilt nas-mm docker image tar packaging; install.sh builds socket-only Docker images on target"
 }
 
 # Required bundle artifacts: fail the build instead of producing an incomplete offline bundle.
@@ -882,6 +689,9 @@ require_cmd "${MM_TORCH_PRELOAD_PYTHON}"
 log "run mm config preflight checks"
 python3 "$BUILD_DIR/scripts/check_mm_config_preflight.py"
 
+log "run Docker/MM TCP contract guard"
+bash "$BUILD_DIR/scripts/check_no_docker_tcp_contracts.sh"
+
 export npm_config_update_notifier=false
 export npm_config_audit=false
 export npm_config_fund=false
@@ -891,13 +701,10 @@ npm_install_and_build() {
   (
     cd "$dir"
     if [[ -f package-lock.json ]]; then
-      # npm ci is preferred but can be flaky on some environments; fallback to npm install.
-      if ! npm ci --no-audit --no-fund; then
-        echo "[prepare][warn] npm ci failed in $dir, fallback to npm install" >&2
-        npm install --no-audit --no-fund
-      fi
+      npm ci --no-audit --no-fund
     else
-      npm install --no-audit --no-fund
+      echo "[prepare] required node lockfile missing: $dir/package-lock.json" >&2
+      exit 1
     fi
     npm run build
   )
@@ -917,6 +724,38 @@ log "copy extra local binaries from build_package/bin and build_package/bins"
 safe_copy "$BUILD_DIR/bin/." "$BUNDLE_DIR/bin/"
 safe_copy "$BUILD_DIR/bins/." "$BUNDLE_DIR/bin/"
 
+resolve_nas_client_agent_bin() {
+  local arch="$1"
+  local candidate
+  for candidate in \
+    "${NAS_CLIENT_AGENT_BIN:-}" \
+    "$BUILD_DIR/bin/nas-client-agent-$TARGET_OS-$arch" \
+    "$BUILD_DIR/bins/nas-client-agent-$TARGET_OS-$arch" \
+    "$BUILD_DIR/bin/nas-client-agent" \
+    "$BUILD_DIR/bins/nas-client-agent"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    echo "$candidate"
+    return 0
+  done
+  return 1
+}
+
+log "prepare nas-client-agent binary"
+for arch in $TARGET_ARCHS; do
+  client_agent_src=""
+  if ! client_agent_src="$(resolve_nas_client_agent_bin "$arch")"; then
+    client_agent_src=""
+  fi
+  if [[ -z "$client_agent_src" ]]; then
+    echo "[prepare] missing required nas-client-agent for $TARGET_OS/$arch" >&2
+    echo "[prepare] copy it into build_package/bin/nas-client-agent-$TARGET_OS-$arch or set NAS_CLIENT_AGENT_BIN=/path/to/nas-client-agent" >&2
+    exit 1
+  fi
+  install -m 0755 "$client_agent_src" "$BUNDLE_DIR/bin/nas-client-agent-$TARGET_OS-$arch"
+done
+arch_primary="$(echo "$TARGET_ARCHS" | awk '{print $1}')"
+install -m 0755 "$BUNDLE_DIR/bin/nas-client-agent-$TARGET_OS-$arch_primary" "$BUNDLE_DIR/bin/nas-client-agent"
+
 for arch in $TARGET_ARCHS; do
   [[ -x "$BUNDLE_DIR/bin/nas-root-linux-$arch" ]] || {
     echo "bundle bin missing nas-root-linux-$arch (check nas_all_in_one build and safe_copy order)" >&2
@@ -926,6 +765,10 @@ for arch in $TARGET_ARCHS; do
     echo "bundle bin missing nas-user-linux-$arch (check nas_all_in_one build and safe_copy order)" >&2
     exit 1
   }
+  [[ -x "$BUNDLE_DIR/bin/nas-client-agent-linux-$arch" ]] || {
+    echo "bundle bin missing nas-client-agent-linux-$arch" >&2
+    exit 1
+  }
 done
 
 log "build nexusgen server"
@@ -933,10 +776,14 @@ log "force clean nexusgen server dist before rebuild"
 rm -rf "$NEXUSGEN_DIR/server/dist"
 npm_install_and_build "$NEXUSGEN_DIR/server"
 node --check "$NEXUSGEN_DIR/server/dist/index.js"
+[[ -f "$NEXUSGEN_DIR/server/dist/agent/core/runPolicy.js" ]] || {
+  echo "[prepare] missing agent policy runtime in server dist: server/dist/agent/core/runPolicy.js" >&2
+  exit 1
+}
 mkdir -p "$BUNDLE_DIR/apps/nexusgen-server"
 safe_copy "$NEXUSGEN_DIR/server/dist" "$BUNDLE_DIR/apps/nexusgen-server/"
 safe_copy "$NEXUSGEN_DIR/server/package.json" "$BUNDLE_DIR/apps/nexusgen-server/"
-safe_copy "$NEXUSGEN_DIR/server/package-lock.json" "$BUNDLE_DIR/apps/nexusgen-server/"
+require_copy "$NEXUSGEN_DIR/server/package-lock.json" "$BUNDLE_DIR/apps/nexusgen-server/"
 safe_copy "$NEXUSGEN_DIR/server/pm2.config.cjs" "$BUNDLE_DIR/apps/nexusgen-server/"
 safe_copy "$NEXUSGEN_DIR/server/runtime-bootstrap.cjs" "$BUNDLE_DIR/apps/nexusgen-server/"
 
@@ -948,7 +795,7 @@ mkdir -p "$BUNDLE_DIR/apps/edge-proxy"
 safe_copy "$NEXUSGEN_DIR/edge-proxy/dist" "$BUNDLE_DIR/apps/edge-proxy/"
 safe_copy "$NEXUSGEN_DIR/edge-proxy/config" "$BUNDLE_DIR/apps/edge-proxy/"
 safe_copy "$NEXUSGEN_DIR/edge-proxy/package.json" "$BUNDLE_DIR/apps/edge-proxy/"
-safe_copy "$NEXUSGEN_DIR/edge-proxy/package-lock.json" "$BUNDLE_DIR/apps/edge-proxy/"
+require_copy "$NEXUSGEN_DIR/edge-proxy/package-lock.json" "$BUNDLE_DIR/apps/edge-proxy/"
 safe_copy "$NEXUSGEN_DIR/edge-proxy/pm2.config.cjs" "$BUNDLE_DIR/apps/edge-proxy/"
 safe_copy "$NEXUSGEN_DIR/edge-proxy/runtime-bootstrap.cjs" "$BUNDLE_DIR/apps/edge-proxy/"
 
@@ -1037,157 +884,42 @@ else
   validate_ai_runtime_bundle
 fi
 
-if is_nas_index_enabled; then
-log "build nas-index-system"
-log "build nas-index-system binaries (Go + Python workers)"
-mkdir -p "$BUNDLE_DIR/apps/nas-index-system/bin" \
-         "$BUNDLE_DIR/apps/nas-index-system/config" \
-         "$BUNDLE_DIR/apps/nas-index-system/scripts" \
-         "$BUNDLE_DIR/apps/nas-index-system/deploy/systemd" \
-         "$BUNDLE_DIR/apps/nas-index-system/python" \
-         "$BUNDLE_DIR/apps/nas-index-system/data"
-ensure_go_module_decl "$NAS_INDEX_SYSTEM_DIR" "nas-index-system"
-
- # 构建 Go 二进制文件（index-service, metadata-worker, all-workers）
-(
-  cd "$NAS_INDEX_SYSTEM_DIR"
-  NAS_INDEX_LDFLAGS="-s -w -X nas-index-system/internal/buildinfo.Version=${BUNDLE_NAME} -X nas-index-system/internal/buildinfo.Commit=${PACKAGE_GIT_COMMIT} -X nas-index-system/internal/buildinfo.BuildTime=${PACKAGE_BUILD_TIME}"
-  for arch in $TARGET_ARCHS; do
-    log "build nas-index-system Go binaries for $TARGET_OS/$arch"
-
-      # index-service (HTTP API 服务)
-      GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
-        go build -trimpath -ldflags="${NAS_INDEX_LDFLAGS}" -o "$BUNDLE_DIR/apps/nas-index-system/bin/index-service-$TARGET_OS-$arch" ./cmd/index-service
-
-      # metadata-worker (元数据提取)
-      GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
-        go build -trimpath -ldflags="${NAS_INDEX_LDFLAGS}" -o "$BUNDLE_DIR/apps/nas-index-system/bin/metadata-worker-$TARGET_OS-$arch" ./cmd/metadata-worker
-
-      # all-workers (统一启动器)
-      GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
-        go build -trimpath -ldflags="${NAS_INDEX_LDFLAGS}" -o "$BUNDLE_DIR/apps/nas-index-system/bin/all-workers-$TARGET_OS-$arch" ./cmd/all-workers
-
-      # http-event-producer (HTTP 事件接收)
-      GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
-        go build -trimpath -ldflags="${NAS_INDEX_LDFLAGS}" -o "$BUNDLE_DIR/apps/nas-index-system/bin/http-event-producer-$TARGET_OS-$arch" ./cmd/http-event-producer
-
-      # jetstream-event-consumer (NATS JetStream 消费者)
-      GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
-        go build -trimpath -ldflags="${NAS_INDEX_LDFLAGS}" -o "$BUNDLE_DIR/apps/nas-index-system/bin/jetstream-event-consumer-$TARGET_OS-$arch" ./cmd/jetstream-event-consumer
-
-      # seaweedfs-hourly-reconcile (SeaweedFS 对账)
-      GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
-        go build -trimpath -ldflags="${NAS_INDEX_LDFLAGS}" -o "$BUNDLE_DIR/apps/nas-index-system/bin/seaweedfs-hourly-reconcile-$TARGET_OS-$arch" ./cmd/seaweedfs-hourly-reconcile
-  done
-)
-
-# 复制 Python workers 源码（运行时需安装依赖）
-safe_copy "$NAS_INDEX_SYSTEM_DIR/python/" "$BUNDLE_DIR/apps/nas-index-system/python/"
-safe_copy "$NAS_INDEX_SYSTEM_DIR/scripts/build-python-worker-bins.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-safe_copy "$NAS_INDEX_SYSTEM_DIR/scripts/run-python-worker.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-safe_copy "$NAS_INDEX_SYSTEM_DIR/scripts/setup-python-runtime.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-safe_copy "$NAS_INDEX_SYSTEM_DIR/scripts/manage-worker.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-safe_copy "$NAS_INDEX_SYSTEM_DIR/scripts/manage.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-safe_copy "$NAS_INDEX_SYSTEM_DIR/scripts/run-prod.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-safe_copy "$NAS_INDEX_SYSTEM_DIR/scripts/stop-prod.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-if [[ "${NAS_INDEX_PACKAGE_LEGACY_OCR:-0}" =~ ^(1|true|yes|on|True|TRUE)$ ]]; then
-  safe_copy "$NAS_INDEX_SYSTEM_DIR/scripts/run-paddle-ocr-docker.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-  # OCR sidecar Docker build context is mandatory for run-paddle-ocr-docker.sh.
-  # Fail fast if missing, instead of silently producing an incomplete bundle.
-  require_copy "$NAS_INDEX_SYSTEM_DIR/docker/" "$BUNDLE_DIR/apps/nas-index-system/docker/"
+log "prepare agent-tools-system docker runtime contract"
+mkdir -p "$BUNDLE_DIR/apps/agent-tools-system"
+require_copy "$BUILD_DIR/agent-tools-system/docker-compose.yml" "$BUNDLE_DIR/apps/agent-tools-system/"
+require_copy "$BUILD_DIR/agent-tools-system/Dockerfile" "$BUNDLE_DIR/apps/agent-tools-system/"
+if [[ -d "$NEXUSGEN_DIR/agent-tools-system" ]]; then
+  log "build agent tools sidecar docker runtime"
+  npm_install_and_build "$NEXUSGEN_DIR/agent-tools-system"
+  require_copy "$NEXUSGEN_DIR/agent-tools-system/package.json" "$BUNDLE_DIR/apps/agent-tools-system/"
+  require_copy "$NEXUSGEN_DIR/agent-tools-system/package-lock.json" "$BUNDLE_DIR/apps/agent-tools-system/"
+  require_copy "$NEXUSGEN_DIR/agent-tools-system/dist" "$BUNDLE_DIR/apps/agent-tools-system/"
 else
-  log "skip legacy nas-index Paddle OCR sidecar; doc OCR is provided by nas-mm-docker/doc-ocr-module"
-fi
-safe_copy "$ROOT_DIR/server-data-service/nas-index-system/scripts/pip-mirror.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-safe_copy "$ROOT_DIR/server-data-service/nas-index-system/scripts/send_event.sh" "$BUNDLE_DIR/apps/nas-index-system/scripts/"
-chmod +x "$BUNDLE_DIR/apps/nas-index-system/scripts/"*.sh
-
-# Build Python worker standalone binaries on build host and copy into bundle.
-# Nuitka onefile builds are host-platform binaries (not cross-compiled), so we
-# only emit artifacts for host arch when it is included in TARGET_ARCHS.
-if [[ "${NAS_INDEX_PACKAGE_PY_WORKER_BINS}" == "1" ]]; then
-  host_arch="$(uname -m)"
-  case "$host_arch" in
-    x86_64|amd64) host_go_arch="amd64" ;;
-    aarch64|arm64) host_go_arch="arm64" ;;
-    *) host_go_arch="$host_arch" ;;
-  esac
-  if echo " ${TARGET_ARCHS} " | grep -q " ${host_go_arch} "; then
-    if [[ "$(uname -s)" == "Linux" ]]; then
-      log "build nas-index-system Python worker binaries for linux/${host_go_arch}"
-      tmp_py_bin_dir="$(mktemp -d)"
-      (
-        cd "$NAS_INDEX_SYSTEM_DIR"
-        ./scripts/build-python-worker-bins.sh --workers all --bin-dir "$tmp_py_bin_dir"
-      )
-      for w in content-worker embedding-worker thumbnail-worker; do
-        if [[ -x "$tmp_py_bin_dir/$w" ]]; then
-          cp "$tmp_py_bin_dir/$w" "$BUNDLE_DIR/apps/nas-index-system/bin/${w}-linux-${host_go_arch}"
-        else
-          echo "[prepare] missing python worker binary: $tmp_py_bin_dir/$w" >&2
-          exit 1
-        fi
-      done
-      rm -rf "$tmp_py_bin_dir"
-    else
-      warn "skip python worker binary build on non-Linux host ($(uname -s)); target will fallback to venv"
-    fi
-  else
-    warn "skip python worker binary build: host arch ${host_go_arch} not in TARGET_ARCHS='${TARGET_ARCHS}'"
-  fi
+  warn "agent-tools-system source missing under $NEXUSGEN_DIR; agent-tools-system docker image cannot be built from bundle"
 fi
 
-# 复制配置文件
-safe_copy "$NAS_INDEX_SYSTEM_DIR/config/" "$BUNDLE_DIR/apps/nas-index-system/config/"
-
-# 复制部署文件（systemd unit templates）
-# Required: bundle must include nas-index-system systemd units.
-require_copy "$NAS_INDEX_SYSTEM_DIR/deploy/systemd" "$BUNDLE_DIR/apps/nas-index-system/deploy/"
-if [[ ! "${NAS_INDEX_PACKAGE_LEGACY_OCR:-0}" =~ ^(1|true|yes|on|True|TRUE)$ ]]; then
-  rm -f "$BUNDLE_DIR/apps/nas-index-system/deploy/systemd/nas-index-ocr.service"
-fi
-
-# 复制 README 和说明文档
-if [[ -f "$NAS_INDEX_SYSTEM_DIR/README.md" ]]; then
-  safe_copy "$NAS_INDEX_SYSTEM_DIR/README.md" "$BUNDLE_DIR/apps/nas-index-system/"
-fi
-
-if [[ -f "$ROOT_DIR/server-data-service/SERVER_DATA_SERVICE_NOTES.md" ]]; then
-  safe_copy "$ROOT_DIR/server-data-service/SERVER_DATA_SERVICE_NOTES.md" "$BUNDLE_DIR/apps/nas-index-system/"
-fi
-else
-  warn "skip nas-index-system packaging (dir not found: $NAS_INDEX_SYSTEM_DIR)"
-fi
+log "skip legacy nas-index-system host runtime packaging; index runtime is MM Docker/UDS only"
 
 log "prepare nas-mm docker stack"
 mkdir -p "$BUNDLE_DIR/apps/nas-mm-docker"
-require_copy "$BUILD_DIR/mm_docker/docker-compose.yml" "$BUNDLE_DIR/apps/nas-mm-docker/"
 require_copy "$BUILD_DIR/mm_docker/install-mm-docker.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
-require_copy "$BUILD_DIR/mm_docker/install-mm-index.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
-require_copy "$BUILD_DIR/mm_docker/rebuild-mm-images.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
-require_copy "$BUILD_DIR/mm_docker/update-one-index-service.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
 require_copy "$BUILD_DIR/scripts/source-profile.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
 chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/install-mm-docker.sh"
-chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/install-mm-index.sh"
-chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/rebuild-mm-images.sh"
-chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/update-one-index-service.sh"
 chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/source-profile.sh"
 require_copy "$BUILD_DIR/scripts/source-profile.sh" "$BUNDLE_DIR/scripts/source-profile.sh"
 chmod +x "$BUNDLE_DIR/scripts/source-profile.sh"
+python3 "$BUILD_DIR/scripts/validate-db-update-contract.py" "$BUILD_DIR/db-init"
+require_copy "$BUILD_DIR/db-init/" "$BUNDLE_DIR/db-init/"
+find "$BUNDLE_DIR/db-init" -type f -name '*.sh' -exec chmod +x {} \;
+require_copy "$BUILD_DIR/db-init/update-contract.json" "$BUNDLE_DIR/configs/db-update-contract.json"
 
-# Expose frequently used mm-index ops at top-level scripts to avoid path confusion.
-require_copy "$BUILD_DIR/mm_docker/install-mm-index.sh" "$BUNDLE_DIR/scripts/install-mm-index.sh"
-require_copy "$BUILD_DIR/mm_docker/rebuild-mm-images.sh" "$BUNDLE_DIR/scripts/rebuild-mm-images.sh"
-require_copy "$BUILD_DIR/mm_docker/update-one-index-service.sh" "$BUNDLE_DIR/scripts/update-one-index-service.sh"
-chmod +x "$BUNDLE_DIR/scripts/install-mm-index.sh" \
-         "$BUNDLE_DIR/scripts/rebuild-mm-images.sh" \
-         "$BUNDLE_DIR/scripts/update-one-index-service.sh"
-
-# Copy nas-mm-gateway and mm modules as docker build contexts.
+# Copy nas-mm-gateway and mm modules as Docker build contexts. Runtime is
+# containerized and communicates through Unix sockets; no container ports are published.
 require_copy "$ROOT_DIR/server-data-service/nas-mm-gateway" "$BUNDLE_DIR/apps/nas-mm-docker/"
 mkdir -p "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/context-gate-module" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/core-meta-module" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
+require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/base-images" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/gateway-config-common" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
 # Shared Go module (nas-mm-gateway + text-index-module go.mod replace ../querynorm).
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/querynorm" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
@@ -1324,20 +1056,13 @@ if [[ -f "$ENV_FILE" ]]; then
   cp "$ENV_FILE" "$BUNDLE_DIR/configs/urls.env"
 fi
 
-log "write bundle manifest (nas-index-system)"
+log "write bundle manifest"
 manifest_file="$BUNDLE_DIR/configs/bundle-manifest.txt"
 {
   echo "bundle_name=${BUNDLE_NAME}"
   echo "bundle_profile=${BUNDLE_PROFILE}"
   echo "bundle_commit=${PACKAGE_GIT_COMMIT}"
   echo "bundle_build_time=${PACKAGE_BUILD_TIME}"
-  echo ""
-  for f in "$BUNDLE_DIR/apps/nas-index-system/bin/"*-linux-*; do
-    [[ -f "$f" ]] || continue
-    rel="${f#"$BUNDLE_DIR/"}"
-    sha="$(shasum -a 256 "$f" | awk '{print $1}')"
-    echo "sha256 ${sha} ${rel}"
-  done
 } > "$manifest_file"
 
 cat > "$BUNDLE_DIR/README.md" <<'EOF'

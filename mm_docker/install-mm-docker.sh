@@ -16,11 +16,13 @@ MM_DOCKER_IMAGE_PREFIX_VALUE="${MM_DOCKER_IMAGE_PREFIX:-}"
 MM_DOCKER_REBUILD_IMAGES_VALUE="${MM_DOCKER_REBUILD_IMAGES:-0}"
 MM_DOCKER_REBUILD_MODE_VALUE="${MM_DOCKER_REBUILD_MODE:-}"
 MM_DOCKER_REBUILD_SERVICES_VALUE="${MM_DOCKER_REBUILD_SERVICES:-}"
-DEFAULT_INSTALL_REBUILD_SERVICES="nas-mm-gateway core-meta-module context-gate-module face-pipeline-module animal-pipeline-module video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module doc-postprocess-module"
+DEFAULT_INSTALL_REBUILD_SERVICES="nas-mm-gateway core-meta-module context-gate-module face-pipeline-module face-model-service animal-pipeline-module animal-model-service video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module doc-ocr-module doc-postprocess-module"
 MM_DOCKER_INSTALL_REBUILD_MODE_VALUE="${MM_DOCKER_INSTALL_REBUILD_MODE:-selected}"
 MM_DOCKER_INSTALL_REBUILD_SERVICES_VALUE="${MM_DOCKER_INSTALL_REBUILD_SERVICES:-$DEFAULT_INSTALL_REBUILD_SERVICES}"
+MM_DOCKER_FORCE_REBUILD_SERVICES_VALUE="${MM_DOCKER_FORCE_REBUILD_SERVICES:-0}"
 MM_DOCKER_PRUNE_BUILD_CACHE_VALUE="${MM_DOCKER_PRUNE_BUILD_CACHE:-1}"
 MM_DOCKER_PRUNE_BUILD_CACHE_UNTIL_VALUE="${MM_DOCKER_PRUNE_BUILD_CACHE_UNTIL:-720h}"
+MM_DOCKER_PULL_BASE_IMAGES_VALUE="${MM_DOCKER_PULL_BASE_IMAGES:-1}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -51,18 +53,13 @@ Examples:
   sudo bash install-mm-docker.sh --source-profile global
   sudo bash install-mm-docker.sh --allow-online-pull 1 --image-prefix registry.cn-hangzhou.aliyuncs.com/your-namespace
   sudo bash install-mm-docker.sh --rebuild-images 0
-  sudo bash install-mm-docker.sh --install-rebuild-mode selected
+  sudo bash install-mm-docker.sh --install-rebuild-mode keep
   sudo bash install-mm-docker.sh --prune-build-cache-until 168h
 USAGE
       exit 0 ;;
     *)
-      # Backward compatible: first positional arg means stack root.
-      if [[ "$STACK_ROOT" == "/opt/nas-stack/apps/nas-mm-docker" ]]; then
-        STACK_ROOT="$1"; shift
-      else
-        echo "unknown arg: $1" >&2
-        exit 2
-      fi
+      echo "unknown arg: $1" >&2
+      exit 2
       ;;
   esac
 done
@@ -90,14 +87,6 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
-if docker compose version >/dev/null 2>&1; then
-  COMPOSE_CMD="docker compose"
-elif command -v docker-compose >/dev/null 2>&1; then
-  COMPOSE_CMD="docker-compose"
-else
-  echo "docker compose plugin is required" >&2
-  exit 1
-fi
 
 # Try to load prebuilt images (offline bundle).
 # Convention: place one or more tar files under $STACK_ROOT/images/*.tar
@@ -129,9 +118,160 @@ load_offline_images_best_effort() {
   for pid in "${pids[@]}"; do wait "$pid" || true; done
 }
 
+strip_common_registry_alias() {
+  local image="$1"
+  case "$image" in
+    docker.m.daocloud.io/library/*) printf '%s\n' "${image#docker.m.daocloud.io/library/}" ;;
+    dockerproxy.com/library/*) printf '%s\n' "${image#dockerproxy.com/library/}" ;;
+    mirror.baidubce.com/library/*) printf '%s\n' "${image#mirror.baidubce.com/library/}" ;;
+    *) return 1 ;;
+  esac
+}
+
+ensure_base_image_tag() {
+  local image="$1"
+  local alias_image=""
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    return 0
+  fi
+  alias_image="$(strip_common_registry_alias "$image" || true)"
+  if [[ -n "$alias_image" ]] && docker image inspect "$alias_image" >/dev/null 2>&1; then
+    echo "[install-mm-docker] tag local base image alias: $alias_image -> $image"
+    docker tag "$alias_image" "$image"
+    return 0
+  fi
+  if [[ "$MM_DOCKER_PULL_BASE_IMAGES_VALUE" == "1" ]]; then
+    echo "[install-mm-docker] pulling base image once: $image"
+    docker pull "$image"
+    return 0
+  fi
+  echo "[install-mm-docker][error] required Docker base image is missing locally: $image" >&2
+  echo "[install-mm-docker][error] load a bundle image tar first or rerun with MM_DOCKER_PULL_BASE_IMAGES=1 after Docker registry mirrors are configured" >&2
+  exit 1
+}
+
+ensure_required_base_images() {
+  ensure_base_image_tag "${MM_DOCKER_ALPINE_IMAGE:-alpine:3.20}"
+  ensure_base_image_tag "${MM_DOCKER_PYTHON_IMAGE:-python:3.11-slim}"
+  ensure_base_image_tag "${MM_DOCKER_DEBIAN_IMAGE:-debian:bookworm-slim}"
+}
+
+context_sha() {
+  local root="$1"
+  shift || true
+  (
+    cd "$root"
+    if (( $# > 0 )); then
+      for path in "$@"; do
+        [[ -e "$path" ]] && find "$path" -type f
+      done
+    else
+      find . -type f
+    fi \
+      | sed 's#^\./##' \
+      | grep -Ev '(^|/)(\.git|node_modules|__pycache__|\.pytest_cache|\.mypy_cache)(/|$)|(^|/)\.DS_Store$|\.pyc$' \
+      | LC_ALL=C sort \
+      | while IFS= read -r file; do
+          printf '%s  %s\n' "$(sha256sum "$file" | awk '{print $1}')" "$file"
+        done
+  ) | sha256sum | awk '{print $1}'
+}
+
+image_context_sha() {
+  docker image inspect -f '{{ index .Config.Labels "org.nas.context-sha" }}' "$1" 2>/dev/null || true
+}
+
+image_context_matches() {
+  local image="$1"
+  local expected="$2"
+  local actual
+  actual="$(image_context_sha "$image")"
+  [[ -n "$actual" && "$actual" == "$expected" ]]
+}
+
+mark_image_changed() {
+  local name="$1"
+  [[ -n "${IMAGE_CHANGE_DIR:-}" ]] || return 0
+  mkdir -p "$IMAGE_CHANGE_DIR"
+  : > "$IMAGE_CHANGE_DIR/$name"
+}
+
+build_common_base_image() {
+  local name="$1"
+  local dockerfile="$2"
+  local image="$3"
+  shift 3
+  local base_dir="$STACK_ROOT/nas-mm-modules/base-images"
+  local sha_input image_sha parent_sha
+  parent_sha=""
+  case "$dockerfile" in
+    alpine-ffmpeg.Dockerfile)
+      parent_sha="$(image_context_sha "${MM_DOCKER_ALPINE_RUNTIME_BASE_IMAGE:-nas-mm-alpine-runtime-base:local}")"
+      ;;
+    python-torch-cpu.Dockerfile)
+      parent_sha="$(image_context_sha "${MM_DOCKER_PYTHON_CV_BASE_IMAGE:-nas-mm-python-cv-base:local}")"
+      ;;
+  esac
+  sha_input="$(
+    {
+      context_sha "$base_dir" "$dockerfile"
+      printf '%s\n' "$parent_sha"
+      printf '%s\n' "$@"
+    } | sha256sum | awk '{print $1}'
+  )"
+  image_sha="$sha_input"
+  if [[ "$MM_DOCKER_FORCE_REBUILD_SERVICES_VALUE" != "1" ]] && image_context_matches "$image" "$image_sha"; then
+    echo "[install-mm-docker] docker base image unchanged, skip build: $image"
+    return 0
+  fi
+  echo "[install-mm-docker] building docker base image: $image"
+  docker build \
+    --label "org.nas.context-sha=$image_sha" \
+    --label "org.nas.service=$name" \
+    "$@" \
+    -f "$base_dir/$dockerfile" \
+    -t "$image" \
+    "$base_dir"
+  mark_image_changed "$name"
+}
+
+build_common_base_images() {
+  build_common_base_image \
+    nas-mm-alpine-runtime-base \
+    alpine-runtime.Dockerfile \
+    "${MM_DOCKER_ALPINE_RUNTIME_BASE_IMAGE:-nas-mm-alpine-runtime-base:local}" \
+    --build-arg "BASE_IMAGE=${MM_DOCKER_ALPINE_IMAGE:-alpine:3.20}" \
+    --build-arg "ALPINE_MIRROR=${MM_DOCKER_ALPINE_MIRROR:-}"
+
+  build_common_base_image \
+    nas-mm-alpine-ffmpeg-base \
+    alpine-ffmpeg.Dockerfile \
+    "${MM_DOCKER_ALPINE_FFMPEG_BASE_IMAGE:-nas-mm-alpine-ffmpeg-base:local}" \
+    --build-arg "BASE_IMAGE=${MM_DOCKER_ALPINE_RUNTIME_BASE_IMAGE:-nas-mm-alpine-runtime-base:local}" \
+    --build-arg "ALPINE_MIRROR=${MM_DOCKER_ALPINE_MIRROR:-}"
+
+  build_common_base_image \
+    nas-mm-python-cv-base \
+    python-cv.Dockerfile \
+    "${MM_DOCKER_PYTHON_CV_BASE_IMAGE:-nas-mm-python-cv-base:local}" \
+    --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_IMAGE:-python:3.11-slim}" \
+    --build-arg "APT_MIRROR=${MM_DOCKER_APT_MIRROR:-}"
+
+  build_common_base_image \
+    nas-mm-python-torch-cpu-base \
+    python-torch-cpu.Dockerfile \
+    "${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}" \
+    --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_CV_BASE_IMAGE:-nas-mm-python-cv-base:local}" \
+    --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+    --build-arg "PIP_TORCH_INDEX_URL=${MM_DOCKER_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}"
+}
+
 run_install_time_rebuild() {
   local mode="$MM_DOCKER_INSTALL_REBUILD_MODE_VALUE"
   local services="$MM_DOCKER_INSTALL_REBUILD_SERVICES_VALUE"
+  IMAGE_CHANGE_DIR="$STACK_ROOT/.install-images-changed"
+  rm -rf "$IMAGE_CHANGE_DIR"
+  mkdir -p "$IMAGE_CHANGE_DIR"
 
   case "$mode" in
     ""|keep)
@@ -139,14 +279,9 @@ run_install_time_rebuild() {
       return 0
       ;;
     selected)
-      if [[ -z "$services" ]]; then
-        echo "[install-mm-docker] MM_DOCKER_INSTALL_REBUILD_SERVICES is required when install rebuild mode is selected" >&2
-        exit 2
-      fi
-      echo "[install-mm-docker] install-time rebuild selected images: $services"
       ;;
     all)
-      echo "[install-mm-docker] install-time rebuild all images"
+      services="$DEFAULT_INSTALL_REBUILD_SERVICES"
       ;;
     *)
       echo "[install-mm-docker] invalid MM_DOCKER_INSTALL_REBUILD_MODE=$mode (expected keep|selected|all)" >&2
@@ -155,16 +290,253 @@ run_install_time_rebuild() {
   esac
 
   export DOCKER_BUILDKIT="${DOCKER_BUILDKIT:-1}"
-  export COMPOSE_DOCKER_CLI_BUILD="${COMPOSE_DOCKER_CLI_BUILD:-1}"
+  export BUILDX_NO_DEFAULT_ATTESTATIONS="${BUILDX_NO_DEFAULT_ATTESTATIONS:-1}"
+  ensure_required_base_images
+  build_common_base_images
   if [[ -z "${MM_APP_BUILD_ID:-}" ]]; then
     MM_APP_BUILD_ID="$(date +%Y%m%d%H%M%S)"
   fi
   export MM_APP_BUILD_ID
 
-  if [[ "$mode" == "selected" ]]; then
-    eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel $services"
-  else
-    eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel"
+  local -a service_list
+  # shellcheck disable=SC2206
+  service_list=( $services )
+  service_image_name() {
+    case "$1" in
+      nas-mm-gateway) echo "nas-mm-gateway:local" ;;
+      core-meta-module|context-gate-module|face-pipeline-module|animal-pipeline-module|thumbnail-module|mm-index-module|text-index-module|video-pipeline-module|memory-index-module|doc-ocr-module|doc-postprocess-module)
+        echo "$1:local" ;;
+      face-model-service) echo "face-model-service:local" ;;
+      animal-model-service) echo "animal-model-service:local" ;;
+      *) return 1 ;;
+    esac
+  }
+
+  service_context_dir() {
+    case "$1" in
+      nas-mm-gateway) echo "$STACK_ROOT/nas-mm-gateway" ;;
+      *) echo "$STACK_ROOT/nas-mm-modules/$1" ;;
+    esac
+  }
+
+  build_install_service_image() {
+    local svc="$1"
+    local image_name context_dir image_sha base_context_sha common_base_sha
+    image_name="$(service_image_name "$svc")" || {
+      echo "[install-mm-docker][error] unknown MM docker service '$svc'" >&2
+      return 2
+    }
+    context_dir="$(service_context_dir "$svc")"
+    image_sha="$(context_sha "$context_dir")"
+    case "$svc" in
+      nas-mm-gateway|core-meta-module|face-pipeline-module|animal-pipeline-module|mm-index-module|text-index-module)
+        common_base_sha="$(image_context_sha "${MM_DOCKER_ALPINE_RUNTIME_BASE_IMAGE:-nas-mm-alpine-runtime-base:local}")"
+        image_sha="$(printf '%s  service\n%s  common-base\n' "$image_sha" "$common_base_sha" | sha256sum | awk '{print $1}')"
+        ;;
+      context-gate-module|thumbnail-module|video-pipeline-module)
+        common_base_sha="$(image_context_sha "${MM_DOCKER_ALPINE_FFMPEG_BASE_IMAGE:-nas-mm-alpine-ffmpeg-base:local}")"
+        image_sha="$(printf '%s  service\n%s  common-base\n' "$image_sha" "$common_base_sha" | sha256sum | awk '{print $1}')"
+        ;;
+      face-model-service)
+        base_context_sha="$(context_sha "$STACK_ROOT/nas-mm-modules/face-model-service" Dockerfile.base requirements.txt)"
+        common_base_sha="$(image_context_sha "${MM_DOCKER_PYTHON_CV_BASE_IMAGE:-nas-mm-python-cv-base:local}")"
+        base_context_sha="$(printf '%s  service-base\n%s  common-base\n' "$base_context_sha" "$common_base_sha" | sha256sum | awk '{print $1}')"
+        image_sha="$(printf '%s  service\n%s  base\n' "$image_sha" "$base_context_sha" | sha256sum | awk '{print $1}')"
+        ;;
+      animal-model-service)
+        base_context_sha="$(context_sha "$STACK_ROOT/nas-mm-modules/animal-model-service" Dockerfile.base requirements.txt)"
+        common_base_sha="$(image_context_sha "${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}")"
+        base_context_sha="$(printf '%s  service-base\n%s  common-base\n' "$base_context_sha" "$common_base_sha" | sha256sum | awk '{print $1}')"
+        image_sha="$(printf '%s  service\n%s  base\n' "$image_sha" "$base_context_sha" | sha256sum | awk '{print $1}')"
+        ;;
+      doc-ocr-module)
+        base_context_sha="$(context_sha "$STACK_ROOT/nas-mm-modules/doc-ocr-module" Dockerfile.base requirements.base.txt requirements.docling.txt)"
+        common_base_sha="$(image_context_sha "${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}")"
+        base_context_sha="$(printf '%s  service-base\n%s  common-base\n' "$base_context_sha" "$common_base_sha" | sha256sum | awk '{print $1}')"
+        image_sha="$(printf '%s  service\n%s  base\n' "$image_sha" "$base_context_sha" | sha256sum | awk '{print $1}')"
+        ;;
+    esac
+    if [[ "$MM_DOCKER_FORCE_REBUILD_SERVICES_VALUE" != "1" ]] && image_context_matches "$image_name" "$image_sha"; then
+      echo "[install-mm-docker] docker image unchanged, skip build: $image_name"
+      return 0
+    fi
+    case "$svc" in
+      nas-mm-gateway)
+        echo "[install-mm-docker] building docker image: nas-mm-gateway:local"
+        docker build \
+          --label "org.nas.context-sha=$image_sha" \
+          --label "org.nas.service=$svc" \
+          --build-arg "BASE_IMAGE=${MM_DOCKER_ALPINE_RUNTIME_BASE_IMAGE:-nas-mm-alpine-runtime-base:local}" \
+          --build-arg "APP_BUILD_ID=${MM_APP_BUILD_ID}" \
+          -t nas-mm-gateway:local \
+          "$STACK_ROOT/nas-mm-gateway"
+        : > "$IMAGE_CHANGE_DIR/$svc"
+        ;;
+      core-meta-module|face-pipeline-module|animal-pipeline-module|mm-index-module|text-index-module)
+        echo "[install-mm-docker] building docker image: ${svc}:local"
+        docker build \
+          --label "org.nas.context-sha=$image_sha" \
+          --label "org.nas.service=$svc" \
+          --build-arg "BASE_IMAGE=${MM_DOCKER_ALPINE_RUNTIME_BASE_IMAGE:-nas-mm-alpine-runtime-base:local}" \
+          -t "${svc}:local" \
+          "$STACK_ROOT/nas-mm-modules/$svc"
+        : > "$IMAGE_CHANGE_DIR/$svc"
+        ;;
+      context-gate-module|thumbnail-module|video-pipeline-module)
+        echo "[install-mm-docker] building docker image: ${svc}:local"
+        docker build \
+          --label "org.nas.context-sha=$image_sha" \
+          --label "org.nas.service=$svc" \
+          --build-arg "BASE_IMAGE=${MM_DOCKER_ALPINE_FFMPEG_BASE_IMAGE:-nas-mm-alpine-ffmpeg-base:local}" \
+          -t "${svc}:local" \
+          "$STACK_ROOT/nas-mm-modules/$svc"
+        : > "$IMAGE_CHANGE_DIR/$svc"
+        ;;
+      face-model-service)
+        local base_image="${MM_DOCKER_FACE_MODEL_BASE_IMAGE:-face-model-service-base:local}"
+        local base_sha
+        base_sha="$base_context_sha"
+        if [[ "$MM_DOCKER_FORCE_REBUILD_SERVICES_VALUE" == "1" ]] || ! image_context_matches "$base_image" "$base_sha"; then
+          echo "[install-mm-docker] building docker image: $base_image"
+          docker build \
+            --label "org.nas.context-sha=$base_sha" \
+            --label "org.nas.service=$svc-base" \
+            --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_CV_BASE_IMAGE:-nas-mm-python-cv-base:local}" \
+            --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+            --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+            -f "$STACK_ROOT/nas-mm-modules/face-model-service/Dockerfile.base" \
+            -t "$base_image" \
+            "$STACK_ROOT/nas-mm-modules/face-model-service"
+        fi
+        echo "[install-mm-docker] building docker image: ${svc}:local"
+        docker build \
+          --label "org.nas.context-sha=$image_sha" \
+          --label "org.nas.service=$svc" \
+          --build-arg "BASE_IMAGE=$base_image" \
+          -t face-model-service:local \
+          "$STACK_ROOT/nas-mm-modules/face-model-service"
+        : > "$IMAGE_CHANGE_DIR/$svc"
+        ;;
+      animal-model-service)
+        local base_image="${MM_DOCKER_ANIMAL_MODEL_BASE_IMAGE:-animal-model-service-base:local}"
+        local base_sha
+        base_sha="$base_context_sha"
+        if [[ "$MM_DOCKER_FORCE_REBUILD_SERVICES_VALUE" == "1" ]] || ! image_context_matches "$base_image" "$base_sha"; then
+          echo "[install-mm-docker] building docker image: $base_image"
+          docker build \
+            --label "org.nas.context-sha=$base_sha" \
+            --label "org.nas.service=$svc-base" \
+            --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}" \
+            --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+            --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+            -f "$STACK_ROOT/nas-mm-modules/animal-model-service/Dockerfile.base" \
+            -t "$base_image" \
+            "$STACK_ROOT/nas-mm-modules/animal-model-service"
+        fi
+        echo "[install-mm-docker] building docker image: ${svc}:local"
+        docker build \
+          --label "org.nas.context-sha=$image_sha" \
+          --label "org.nas.service=$svc" \
+          --build-arg "BASE_IMAGE=$base_image" \
+          -t animal-model-service:local \
+          "$STACK_ROOT/nas-mm-modules/animal-model-service"
+        : > "$IMAGE_CHANGE_DIR/$svc"
+        ;;
+      doc-ocr-module)
+        local base_image="${MM_DOCKER_DOC_OCR_BASE_IMAGE:-doc-ocr-module-base:local}"
+        local base_sha
+        base_sha="$base_context_sha"
+        if [[ "$MM_DOCKER_FORCE_REBUILD_SERVICES_VALUE" == "1" ]] || ! image_context_matches "$base_image" "$base_sha"; then
+          echo "[install-mm-docker] building docker image: $base_image"
+          docker build \
+            --label "org.nas.context-sha=$base_sha" \
+            --label "org.nas.service=$svc-base" \
+            --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}" \
+            --build-arg "APT_MIRROR=${MM_DOCKER_APT_MIRROR:-}" \
+            --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+            --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+            -f "$STACK_ROOT/nas-mm-modules/doc-ocr-module/Dockerfile.base" \
+            -t "$base_image" \
+            "$STACK_ROOT/nas-mm-modules/doc-ocr-module"
+        fi
+        echo "[install-mm-docker] building docker image: ${svc}:local"
+        docker build \
+          --label "org.nas.context-sha=$image_sha" \
+          --label "org.nas.service=$svc" \
+          --build-arg "BASE_IMAGE=$base_image" \
+          -t doc-ocr-module:local \
+          "$STACK_ROOT/nas-mm-modules/doc-ocr-module"
+        : > "$IMAGE_CHANGE_DIR/$svc"
+        ;;
+      doc-postprocess-module)
+        echo "[install-mm-docker] building docker image: ${svc}:local"
+        docker build \
+          --label "org.nas.context-sha=$image_sha" \
+          --label "org.nas.service=$svc" \
+          --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_IMAGE:-python:3.11-slim}" \
+          --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+          --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+          -t doc-postprocess-module:local \
+          "$STACK_ROOT/nas-mm-modules/doc-postprocess-module"
+        : > "$IMAGE_CHANGE_DIR/$svc"
+        ;;
+      memory-index-module)
+        echo "[install-mm-docker] building docker image: ${svc}:local"
+        docker build \
+          --label "org.nas.context-sha=$image_sha" \
+          --label "org.nas.service=$svc" \
+          --build-arg "BASE_IMAGE=${MM_DOCKER_DEBIAN_IMAGE}" \
+          -t "${svc}:local" \
+          "$STACK_ROOT/nas-mm-modules/$svc"
+        : > "$IMAGE_CHANGE_DIR/$svc"
+        ;;
+      *)
+        echo "[install-mm-docker][error] unknown MM docker service '$svc'" >&2
+        return 2
+        ;;
+    esac
+  }
+
+  local max_jobs="${MM_DOCKER_INSTALL_BUILD_JOBS:-3}"
+  if ! [[ "$max_jobs" =~ ^[0-9]+$ ]] || (( max_jobs < 1 )); then
+    max_jobs=1
+  fi
+  echo "[install-mm-docker] install-time image build jobs: $max_jobs"
+
+  local -a pids=()
+  local -a names=()
+  local failures=0
+  local svc pid idx
+
+  wait_one_build() {
+    local idx="$1"
+    local pid="${pids[$idx]}"
+    local name="${names[$idx]}"
+    if ! wait "$pid"; then
+      echo "[install-mm-docker][error] docker image build failed: $name" >&2
+      failures=$((failures + 1))
+    fi
+    unset 'pids[$idx]' 'names[$idx]'
+    pids=( "${pids[@]}" )
+    names=( "${names[@]}" )
+  }
+
+  for svc in "${service_list[@]}"; do
+    while (( ${#pids[@]} >= max_jobs )); do
+      wait_one_build 0
+    done
+    ( build_install_service_image "$svc" ) &
+    pids+=( "$!" )
+    names+=( "$svc" )
+  done
+
+  while (( ${#pids[@]} > 0 )); do
+    wait_one_build 0
+  done
+
+  if (( failures > 0 )); then
+    echo "[install-mm-docker][error] $failures docker image build(s) failed" >&2
+    exit 1
   fi
 }
 
@@ -200,6 +572,10 @@ for f in \
   "$STACK_ROOT/nas-mm-modules/context-gate-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/context-gate-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/core-meta-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/core-meta-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/animal-pipeline-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/animal-pipeline-module/configs/config.json" \
+  "$STACK_ROOT/nas-mm-modules/animal-model-service/configs/config.example.json:$STACK_ROOT/nas-mm-modules/animal-model-service/configs/config.json" \
+  "$STACK_ROOT/nas-mm-modules/face-model-service/configs/config.example.json:$STACK_ROOT/nas-mm-modules/face-model-service/configs/config.json" \
+  "$STACK_ROOT/nas-mm-modules/doc-ocr-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/doc-ocr-module/configs/config.json" \
+  "$STACK_ROOT/nas-mm-modules/doc-postprocess-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/doc-postprocess-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/thumbnail-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/thumbnail-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.json"; do
@@ -207,6 +583,31 @@ for f in \
   dst="${f##*:}"
   [[ -f "$dst" ]] || cp "$src" "$dst"
 done
+
+write_mm_runtime_config() {
+  local key="$1" dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  local index_cfg="$STACK_ROOT/nas-mm-gateway/configs/index.module-configs.full.json"
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "[install-mm-docker][error] jq is required to materialize runtime config from $index_cfg" >&2
+    exit 1
+  fi
+  if [[ ! -f "$index_cfg" ]]; then
+    echo "[install-mm-docker][error] module config center file missing: $index_cfg" >&2
+    exit 1
+  fi
+  if ! jq -e ".${key}" "$index_cfg" >/dev/null 2>&1; then
+    echo "[install-mm-docker][error] module config center key missing: $key in $index_cfg" >&2
+    exit 1
+  fi
+  jq ".${key}" "$index_cfg" > "$dst"
+  chmod 0644 "$dst" 2>/dev/null || true
+}
+
+write_mm_runtime_config nas_mm_face_model /var/lib/nas/mm-config/face-model-service.json
+write_mm_runtime_config nas_mm_animal_model /var/lib/nas/mm-config/animal-model-service.json
+write_mm_runtime_config nas_mm_doc_ocr /var/lib/nas/mm-config/doc-ocr-module.json
+write_mm_runtime_config nas_mm_doc_postprocess /var/lib/nas/mm-config/doc-postprocess-module.json
 
 BOOTSTRAP_JSON="$STACK_ROOT/nas-mm-gateway/configs/bootstrap.json"
 if [[ -f "$BOOTSTRAP_JSON" ]]; then
@@ -220,7 +621,7 @@ if [[ -f /opt/nas-stack/apps/ai-system/config/runtime.env ]]; then
   source /opt/nas-stack/apps/ai-system/config/runtime.env
   set +a
 fi
-NAS_AI_MODEL_ROOT_HOST="${NAS_AI_MODEL_ROOT_HOST:-/opt/nas/system/nas-ai/models}"
+NAS_AI_MODEL_ROOT_HOST="${NAS_AI_MODEL_ROOT_HOST:-/data/tank/system/nas-ai/models}"
 mkdir -p \
   "$NAS_AI_MODEL_ROOT_HOST/private/animal-main" \
   "$NAS_AI_MODEL_ROOT_HOST/private/animal-main/.hf/transformers"
@@ -316,7 +717,6 @@ for pid in "${pids[@]}"; do wait "$pid" || true; done
 
 if [[ "$ALLOW_PULL" == "1" && -n "$IMAGE_PREFIX" ]]; then
   for img in \
-    nas-mm-gateway:local \
     context-gate-module:local \
     core-meta-module:local \
     animal-pipeline-module:local \
@@ -337,20 +737,158 @@ fi
 EOS
 chmod +x "$STACK_ROOT/scripts/load-mm-images.sh"
 
+cat > "$STACK_ROOT/docker-compose.yml" <<'EOF'
+x-nas-mm-volumes: &nas-mm-volumes
+  - /run/nas:/run/nas
+  - /var/lib/nas:/var/lib/nas
+  - /data:/data
+
+services:
+  nas-mm-gateway:
+    image: nas-mm-gateway:local
+    container_name: nas-mm-gateway
+    restart: unless-stopped
+    environment:
+      NAS_NATS_URL: nats://nats:4222
+      NAS_QDRANT_URL: http://qdrant:6333
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  core-meta-module:
+    image: core-meta-module:local
+    container_name: core-meta-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  context-gate-module:
+    image: context-gate-module:local
+    container_name: context-gate-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  thumbnail-module:
+    image: thumbnail-module:local
+    container_name: thumbnail-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  face-pipeline-module:
+    image: face-pipeline-module:local
+    container_name: face-pipeline-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  face-model-service:
+    image: face-model-service:local
+    container_name: face-model-service
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  animal-pipeline-module:
+    image: animal-pipeline-module:local
+    container_name: animal-pipeline-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  animal-model-service:
+    image: animal-model-service:local
+    container_name: animal-model-service
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  video-pipeline-module:
+    image: video-pipeline-module:local
+    container_name: video-pipeline-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  mm-index-module:
+    image: mm-index-module:local
+    container_name: mm-index-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  text-index-module:
+    image: text-index-module:local
+    container_name: text-index-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  memory-index-module:
+    image: memory-index-module:local
+    container_name: memory-index-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  doc-ocr-module:
+    image: doc-ocr-module:local
+    container_name: doc-ocr-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+  doc-postprocess-module:
+    image: doc-postprocess-module:local
+    container_name: doc-postprocess-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
+networks:
+  nas-internal:
+    name: nas-internal
+EOF
+
 cat > "$STACK_ROOT/scripts/manage-mm-stack.sh" <<'EOS'
 #!/usr/bin/env bash
 set -euo pipefail
 
 ACTION="${1:-start}"
 STACK_ROOT="${2:-/opt/nas-stack/apps/nas-mm-docker}"
-COMPOSE_CMD="${3:-docker compose}"
 AUTO_BUILD_MISSING_OCR="${MM_DOCKER_AUTO_BUILD_MISSING_OCR:-0}"
 AUTO_BUILD_MISSING_MODEL_SERVICES="${MM_DOCKER_AUTO_BUILD_MISSING_MODEL_SERVICES:-0}"
 BACKGROUND_BUILD_MISSING_HEAVY="${MM_DOCKER_BACKGROUND_BUILD_MISSING_HEAVY:-1}"
 REBUILD_IMAGES="${MM_DOCKER_REBUILD_IMAGES:-0}"
 REBUILD_MODE="${MM_DOCKER_REBUILD_MODE:-}"
-REBUILD_SERVICES="${MM_DOCKER_REBUILD_SERVICES:-nas-mm-gateway core-meta-module context-gate-module face-pipeline-module animal-pipeline-module video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module doc-postprocess-module}"
+REBUILD_SERVICES="${MM_DOCKER_REBUILD_SERVICES:-core-meta-module context-gate-module face-pipeline-module animal-pipeline-module video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module}"
 DEFERRED_HEAVY_SERVICES=()
+START_SERVICES=()
+
+compose_cmd() {
+  if docker compose version >/dev/null 2>&1; then
+    echo "docker compose"
+  elif command -v docker-compose >/dev/null 2>&1; then
+    echo "docker-compose"
+  else
+    echo "docker compose is required" >&2
+    return 1
+  fi
+}
 
 if [[ -f /opt/nas-stack/apps/ai-system/config/runtime.env ]]; then
   set -a
@@ -373,7 +911,6 @@ ensure_lightweight_images() {
     "mm-index-module|mm-index-module:local"
     "text-index-module|text-index-module:local"
     "memory-index-module|memory-index-module:local"
-    "doc-postprocess-module|doc-postprocess-module:local"
   )
   for item in "${targets[@]}"; do
     svc="${item%%|*}"
@@ -388,7 +925,6 @@ ensure_lightweight_images() {
   fi
 
   echo "[manage-mm-stack] building missing lightweight service images: ${missing[*]}" >&2
-  eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel ${missing[*]}"
 }
 
 ensure_heavy_ocr_images() {
@@ -396,6 +932,7 @@ ensure_heavy_ocr_images() {
   local svc image
   local targets=(
     "doc-ocr-module|doc-ocr-module:local"
+    "doc-postprocess-module|doc-postprocess-module:local"
   )
   for item in "${targets[@]}"; do
     svc="${item%%|*}"
@@ -417,7 +954,10 @@ ensure_heavy_ocr_images() {
   fi
 
   echo "[manage-mm-stack] building missing heavy OCR services in parallel: ${missing[*]}" >&2
-  eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel ${missing[*]}"
+  local svc
+  for svc in "${missing[@]}"; do
+    build_heavy_service_image "$svc"
+  done
 }
 
 ensure_face_model_base_image() {
@@ -427,12 +967,80 @@ ensure_face_model_base_image() {
   fi
   echo "[manage-mm-stack] building face model base image: $base_image" >&2
   docker build \
-    --build-arg "APT_MIRROR=${MM_DOCKER_APT_MIRROR:-}" \
+    --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_CV_BASE_IMAGE:-nas-mm-python-cv-base:local}" \
     --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
     --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
     -f "$STACK_ROOT/nas-mm-modules/face-model-service/Dockerfile.base" \
     -t "$base_image" \
     "$STACK_ROOT/nas-mm-modules/face-model-service"
+}
+
+ensure_animal_model_base_image() {
+  local base_image="${MM_DOCKER_ANIMAL_MODEL_BASE_IMAGE:-animal-model-service-base:local}"
+  if docker image inspect "$base_image" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "[manage-mm-stack] building animal model base image: $base_image" >&2
+  docker build \
+    --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}" \
+    --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+    --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+    -f "$STACK_ROOT/nas-mm-modules/animal-model-service/Dockerfile.base" \
+    -t "$base_image" \
+    "$STACK_ROOT/nas-mm-modules/animal-model-service"
+}
+
+ensure_doc_ocr_base_image() {
+  local base_image="${MM_DOCKER_DOC_OCR_BASE_IMAGE:-doc-ocr-module-base:local}"
+  if docker image inspect "$base_image" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "[manage-mm-stack] building doc OCR base image: $base_image" >&2
+  docker build \
+    --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}" \
+    --build-arg "APT_MIRROR=${MM_DOCKER_APT_MIRROR:-}" \
+    --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+    --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+    -f "$STACK_ROOT/nas-mm-modules/doc-ocr-module/Dockerfile.base" \
+    -t "$base_image" \
+    "$STACK_ROOT/nas-mm-modules/doc-ocr-module"
+}
+
+build_heavy_service_image() {
+  local svc="$1"
+  case "$svc" in
+    face-model-service)
+      ensure_face_model_base_image
+      docker build \
+        --build-arg "BASE_IMAGE=${MM_DOCKER_FACE_MODEL_BASE_IMAGE:-face-model-service-base:local}" \
+        -t face-model-service:local \
+        "$STACK_ROOT/nas-mm-modules/face-model-service"
+      ;;
+    animal-model-service)
+      ensure_animal_model_base_image
+      docker build \
+        --build-arg "BASE_IMAGE=${MM_DOCKER_ANIMAL_MODEL_BASE_IMAGE:-animal-model-service-base:local}" \
+        -t animal-model-service:local \
+        "$STACK_ROOT/nas-mm-modules/animal-model-service"
+      ;;
+    doc-ocr-module)
+      ensure_doc_ocr_base_image
+      docker build \
+        --build-arg "BASE_IMAGE=${MM_DOCKER_DOC_OCR_BASE_IMAGE:-doc-ocr-module-base:local}" \
+        -t doc-ocr-module:local \
+        "$STACK_ROOT/nas-mm-modules/doc-ocr-module"
+      ;;
+    doc-postprocess-module)
+      docker build \
+        --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_IMAGE:-python:3.11-slim}" \
+        -t "${svc}:local" \
+        "$STACK_ROOT/nas-mm-modules/$svc"
+      ;;
+    *)
+      echo "[manage-mm-stack][error] unsupported heavy service build target: $svc" >&2
+      return 1
+      ;;
+  esac
 }
 
 ensure_model_service_images() {
@@ -466,11 +1074,15 @@ ensure_model_service_images() {
   fi
 
   echo "[manage-mm-stack] building missing model-service images in parallel: ${missing[*]}" >&2
-  eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel ${missing[*]}"
+  local svc
+  for svc in "${missing[@]}"; do
+    build_heavy_service_image "$svc"
+  done
 }
 
 start_available_services() {
-  local services=(
+  START_SERVICES=(
+    nas-mm-gateway
     context-gate-module
     core-meta-module
     animal-pipeline-module
@@ -480,7 +1092,6 @@ start_available_services() {
     mm-index-module
     text-index-module
     memory-index-module
-    doc-postprocess-module
   )
   local deferred=()
   local item svc image
@@ -488,13 +1099,14 @@ start_available_services() {
     "animal-model-service|animal-model-service:local"
     "face-model-service|face-model-service:local"
     "doc-ocr-module|doc-ocr-module:local"
+    "doc-postprocess-module|doc-postprocess-module:local"
   )
 
   for item in "${heavy_targets[@]}"; do
     svc="${item%%|*}"
     image="${item##*|}"
     if docker image inspect "$image" >/dev/null 2>&1; then
-      services+=( "$svc" )
+      START_SERVICES+=( "$svc" )
     else
       deferred+=( "$svc" )
     fi
@@ -506,9 +1118,6 @@ start_available_services() {
   if (( ${#DEFERRED_HEAVY_SERVICES[@]} > 0 )); then
     echo "[manage-mm-stack] deferred heavy services recorded: ${DEFERRED_HEAVY_SERVICES[*]}" >&2
   fi
-
-  eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" up -d --no-build --force-recreate --remove-orphans ${services[*]}"
-  eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" up -d --no-build --no-deps --force-recreate nas-mm-gateway"
 }
 
 build_deferred_heavy_services_background() {
@@ -537,21 +1146,64 @@ build_deferred_heavy_services_background() {
       --property=StandardError=append:"$log_file" \
       /bin/bash -lc '
         set -euo pipefail
+        export DOCKER_BUILDKIT="${DOCKER_BUILDKIT:-1}"
+        export BUILDX_NO_DEFAULT_ATTESTATIONS="${BUILDX_NO_DEFAULT_ATTESTATIONS:-1}"
         echo "[manage-mm-stack] $(date -Is) background heavy build start: '"$services"'"
-        if [[ " '"$services"' " == *" face-model-service "* ]]; then
-          base_image="${MM_DOCKER_FACE_MODEL_BASE_IMAGE:-face-model-service-base:local}"
-          if ! docker image inspect "$base_image" >/dev/null 2>&1; then
-            docker build \
-              --build-arg "APT_MIRROR=${MM_DOCKER_APT_MIRROR:-}" \
-              --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
-              --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
-              -f "'"$STACK_ROOT"'/nas-mm-modules/face-model-service/Dockerfile.base" \
-              -t "$base_image" \
-              "'"$STACK_ROOT"'/nas-mm-modules/face-model-service"
-          fi
-        fi
-        '"$COMPOSE_CMD"' -f "'"$STACK_ROOT"'/docker-compose.yml" build --parallel '"$services"'
-        '"$COMPOSE_CMD"' -f "'"$STACK_ROOT"'/docker-compose.yml" up -d --no-build --force-recreate '"$services"'
+        build_service() {
+          local svc="$1"
+          case "$svc" in
+            face-model-service)
+              base_image="${MM_DOCKER_FACE_MODEL_BASE_IMAGE:-face-model-service-base:local}"
+              if ! docker image inspect "$base_image" >/dev/null 2>&1; then
+                docker build \
+                  --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_CV_BASE_IMAGE:-nas-mm-python-cv-base:local}" \
+                  --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+                  --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+                  -f "'"$STACK_ROOT"'/nas-mm-modules/face-model-service/Dockerfile.base" \
+                  -t "$base_image" \
+                  "'"$STACK_ROOT"'/nas-mm-modules/face-model-service"
+              fi
+              docker build --build-arg "BASE_IMAGE=$base_image" -t face-model-service:local "'"$STACK_ROOT"'/nas-mm-modules/face-model-service"
+              ;;
+            animal-model-service)
+              base_image="${MM_DOCKER_ANIMAL_MODEL_BASE_IMAGE:-animal-model-service-base:local}"
+              if ! docker image inspect "$base_image" >/dev/null 2>&1; then
+                docker build \
+                  --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}" \
+                  --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+                  --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+                  -f "'"$STACK_ROOT"'/nas-mm-modules/animal-model-service/Dockerfile.base" \
+                  -t "$base_image" \
+                  "'"$STACK_ROOT"'/nas-mm-modules/animal-model-service"
+              fi
+              docker build --build-arg "BASE_IMAGE=$base_image" -t animal-model-service:local "'"$STACK_ROOT"'/nas-mm-modules/animal-model-service"
+              ;;
+            doc-ocr-module)
+              base_image="${MM_DOCKER_DOC_OCR_BASE_IMAGE:-doc-ocr-module-base:local}"
+              if ! docker image inspect "$base_image" >/dev/null 2>&1; then
+                docker build \
+                  --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_TORCH_CPU_BASE_IMAGE:-nas-mm-python-torch-cpu-base:local}" \
+                  --build-arg "APT_MIRROR=${MM_DOCKER_APT_MIRROR:-}" \
+                  --build-arg "PIP_INDEX_URL=${MM_DOCKER_PIP_INDEX_URL:-https://pypi.org/simple}" \
+                  --build-arg "PIP_EXTRA_INDEX_URL=${MM_DOCKER_PIP_EXTRA_INDEX_URL:-}" \
+                  -f "'"$STACK_ROOT"'/nas-mm-modules/doc-ocr-module/Dockerfile.base" \
+                  -t "$base_image" \
+                  "'"$STACK_ROOT"'/nas-mm-modules/doc-ocr-module"
+              fi
+              docker build --build-arg "BASE_IMAGE=$base_image" -t doc-ocr-module:local "'"$STACK_ROOT"'/nas-mm-modules/doc-ocr-module"
+              ;;
+            doc-postprocess-module)
+              docker build \
+                --build-arg "BASE_IMAGE=${MM_DOCKER_PYTHON_IMAGE:-python:3.11-slim}" \
+                -t "${svc}:local" \
+                "'"$STACK_ROOT"'/nas-mm-modules/$svc"
+              ;;
+          esac
+        }
+        for svc in '"$services"'; do
+          build_service "$svc"
+        done
+
         echo "[manage-mm-stack] $(date -Is) background heavy build done: '"$services"'"
       ' >/dev/null
     return 0
@@ -560,50 +1212,34 @@ build_deferred_heavy_services_background() {
   echo "[manage-mm-stack] systemd-run not found; building heavy services in foreground" >&2
   {
     echo "[manage-mm-stack] $(date -Is) foreground heavy build start: $services"
-    if [[ " $services " == *" face-model-service "* ]]; then
-      ensure_face_model_base_image
-    fi
-    eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel $services"
-    eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" up -d --no-build --force-recreate $services"
+    local svc
+    for svc in $services; do
+      build_heavy_service_image "$svc"
+    done
+
     echo "[manage-mm-stack] $(date -Is) foreground heavy build done: $services"
   } >>"$log_file" 2>&1
 }
 
 case "$ACTION" in
   start)
-    if [[ -n "$REBUILD_MODE" && "$REBUILD_MODE" != "keep" ]]; then
-      if [[ "$REBUILD_MODE" == "selected" ]]; then
-        echo "[manage-mm-stack] rebuilding selected service images before start: $REBUILD_SERVICES" >&2
-        eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel $REBUILD_SERVICES"
-      elif [[ "$REBUILD_MODE" == "all" ]]; then
-        echo "[manage-mm-stack] rebuilding all service images in parallel before start" >&2
-        ensure_face_model_base_image
-        eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel"
-      else
-        echo "[manage-mm-stack] invalid MM_DOCKER_REBUILD_MODE=$REBUILD_MODE (expected keep|selected|all)" >&2
-        exit 2
-      fi
-    elif [[ "$REBUILD_IMAGES" == "1" ]]; then
-      echo "[manage-mm-stack] rebuilding all service images in parallel before start" >&2
-      ensure_face_model_base_image
-      eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" build --parallel"
-    else
-      ensure_lightweight_images
-      ensure_model_service_images
-      ensure_heavy_ocr_images
-    fi
-    # Offline bundles use mutable local tags (for example face-pipeline-module:local).
-    # After docker load updates a tag, existing containers still point at the old
-    # image ID unless compose recreates them. Missing heavy services are built
-    # slowly after the lightweight stack is already up.
+    "$STACK_ROOT/scripts/load-mm-images.sh" "$STACK_ROOT" || true
+    ensure_lightweight_images
+    ensure_heavy_ocr_images
+    ensure_model_service_images
     start_available_services
+    local_compose="$(compose_cmd)"
+    cd "$STACK_ROOT"
+    $local_compose -f "$STACK_ROOT/docker-compose.yml" up -d "${START_SERVICES[@]}"
     build_deferred_heavy_services_background
     ;;
   stop)
-    eval "$COMPOSE_CMD -f \"$STACK_ROOT/docker-compose.yml\" down"
+    local_compose="$(compose_cmd)"
+    cd "$STACK_ROOT"
+    $local_compose -f "$STACK_ROOT/docker-compose.yml" down --remove-orphans || true
     ;;
   *)
-    echo "usage: $0 <start|stop> [stack_root] [compose_cmd]" >&2
+    echo "usage: $0 <start|stop> [stack_root]" >&2
     exit 2
     ;;
 esac
@@ -613,8 +1249,8 @@ chmod +x "$STACK_ROOT/scripts/manage-mm-stack.sh"
 cat > /etc/systemd/system/nas-mm-docker.service <<'EOF'
 [Unit]
 Description=NAS MM Docker Stack
-After=nas-root.service nats.service qdrant.service network-online.target docker.service
-Wants=nas-root.service nats.service qdrant.service network-online.target docker.service
+After=docker.service nas-root.service nas-infra-nats.service nas-infra-qdrant.service
+Wants=docker.service nas-root.service nas-infra-nats.service nas-infra-qdrant.service
 
 [Service]
 Type=oneshot
@@ -635,21 +1271,42 @@ Environment=MM_DOCKER_ALLOW_PULL=__MM_DOCKER_ALLOW_PULL_VALUE__
 Environment=MM_DOCKER_IMAGE_PREFIX=__MM_DOCKER_IMAGE_PREFIX_VALUE__
 Environment=MM_DOCKER_REBUILD_IMAGES=__MM_DOCKER_REBUILD_IMAGES_VALUE__
 Environment=MM_DOCKER_REBUILD_MODE=__MM_DOCKER_REBUILD_MODE_VALUE__
-Environment=MM_DOCKER_REBUILD_SERVICES=__MM_DOCKER_REBUILD_SERVICES_VALUE__
-# Best-effort: load prebuilt images on every start (offline bundle).
-# Optional online mode: pull prebuilt images from MM_DOCKER_IMAGE_PREFIX and tag to local names.
-ExecStartPre=__STACK_ROOT__/scripts/wait-nas-config-socket.sh /run/nas/nas-config.sock 120
-ExecStartPre=/bin/bash -lc '__STACK_ROOT__/scripts/wait-tcp-port.sh "${NAS_NATS_LISTEN_ADDR:-127.0.0.1:4222}" 120'
-ExecStartPre=/bin/bash -lc '__STACK_ROOT__/scripts/wait-tcp-port.sh "${NAS_QDRANT_HTTP_ADDR:-127.0.0.1:6333}" 120'
-ExecStartPre=__STACK_ROOT__/scripts/load-mm-images.sh __STACK_ROOT__
-ExecStart=__STACK_ROOT__/scripts/manage-mm-stack.sh start __STACK_ROOT__ "__COMPOSE_CMD__"
-ExecStop=__STACK_ROOT__/scripts/manage-mm-stack.sh stop __STACK_ROOT__ "__COMPOSE_CMD__"
+Environment="MM_DOCKER_REBUILD_SERVICES=__MM_DOCKER_REBUILD_SERVICES_VALUE__"
+# MM runtime runs in Docker containers. Containers share /run/nas for Unix
+# domain sockets and do not publish any TCP ports.
+ExecStart=__STACK_ROOT__/scripts/manage-mm-stack.sh start __STACK_ROOT__
+ExecStop=__STACK_ROOT__/scripts/manage-mm-stack.sh stop __STACK_ROOT__
 StandardOutput=journal
 StandardError=journal
 TimeoutStartSec=0
 
 [Install]
 WantedBy=multi-user.target
+EOF
+
+cat > /etc/systemd/system/nas-mm-gateway.service <<'EOF'
+[Unit]
+Description=NAS MM Gateway (UDS orchestrator)
+After=nas-root.service nas-infra-nats.service nas-infra-qdrant.service network-online.target
+Wants=nas-root.service nas-infra-nats.service nas-infra-qdrant.service network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__STACK_ROOT__/nas-mm-gateway
+EnvironmentFile=-/etc/nas/nas.env
+ExecStartPre=/bin/mkdir -p /run/nas/mm /var/lib/nas/mm-gateway
+ExecStartPre=__STACK_ROOT__/scripts/wait-nas-config-socket.sh /run/nas/nas-config.sock 120
+ExecStartPre=/bin/bash -lc '__STACK_ROOT__/scripts/wait-tcp-port.sh "${NAS_NATS_LISTEN_ADDR:-127.0.0.1:4222}" 120'
+ExecStartPre=/bin/bash -lc '__STACK_ROOT__/scripts/wait-tcp-port.sh "${NAS_QDRANT_HTTP_ADDR:-127.0.0.1:6333}" 120'
+ExecStart=__STACK_ROOT__/nas-mm-gateway/bin/nas-mm-gateway -bootstrap __STACK_ROOT__/nas-mm-gateway/configs/bootstrap.json
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=180
+
+[Install]
+WantedBy=nas-stack.target
 EOF
 
 sed -i \
@@ -669,16 +1326,70 @@ sed -i \
   -e "s|__MM_DOCKER_REBUILD_IMAGES_VALUE__|${MM_DOCKER_REBUILD_IMAGES_VALUE}|g" \
   -e "s|__MM_DOCKER_REBUILD_MODE_VALUE__|${MM_DOCKER_REBUILD_MODE_VALUE}|g" \
   -e "s|__MM_DOCKER_REBUILD_SERVICES_VALUE__|${MM_DOCKER_REBUILD_SERVICES_VALUE}|g" \
-  -e "s|__COMPOSE_CMD__|${COMPOSE_CMD}|g" \
-  /etc/systemd/system/nas-mm-docker.service
+    /etc/systemd/system/nas-mm-docker.service \
+  /etc/systemd/system/nas-mm-gateway.service
+
+write_mm_module_service() {
+  local unit="$1" desc="$2" rel_dir="$3" bin="$4" extra_after="${5:-nas-mm-gateway.service}"
+  local workdir="${STACK_ROOT}/${rel_dir}"
+  cat > "/etc/systemd/system/${unit}" <<EOF
+[Unit]
+Description=${desc}
+After=${extra_after}
+Wants=${extra_after}
+
+[Service]
+Type=simple
+WorkingDirectory=${workdir}
+EnvironmentFile=-/etc/nas/nas.env
+ExecStartPre=/bin/mkdir -p /run/nas/mm
+ExecStart=${workdir}/bin/${bin} -config ${workdir}/configs/config.json
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=120
+
+[Install]
+WantedBy=nas-stack.target
+EOF
+}
+
+write_mm_module_service nas-mm-core-meta.service "NAS MM Core Meta Module (UDS)" "nas-mm-modules/core-meta-module" core-meta-module
+write_mm_module_service nas-mm-context-gate.service "NAS MM Context Gate Module (UDS)" "nas-mm-modules/context-gate-module" context-gate-module
+write_mm_module_service nas-mm-thumbnail.service "NAS MM Thumbnail Module (UDS)" "nas-mm-modules/thumbnail-module" thumbnail-module
+write_mm_module_service nas-mm-face-pipeline.service "NAS MM Face Pipeline Module (UDS)" "nas-mm-modules/face-pipeline-module" face-pipeline-module
+write_mm_module_service nas-mm-animal-pipeline.service "NAS MM Animal Pipeline Module (UDS)" "nas-mm-modules/animal-pipeline-module" animal-pipeline-module
+write_mm_module_service nas-mm-video-pipeline.service "NAS MM Video Pipeline Module (UDS)" "nas-mm-modules/video-pipeline-module" video-pipeline-module
+write_mm_module_service nas-mm-index.service "NAS MM Index Module (UDS)" "nas-mm-modules/mm-index-module" mm-index-module
+write_mm_module_service nas-mm-text-index.service "NAS MM Text Index Module (UDS)" "nas-mm-modules/text-index-module" text-index-module
+write_mm_module_service nas-mm-memory-index.service "NAS MM Memory Index Module (UDS)" "nas-mm-modules/memory-index-module" memory-index-module
 
 systemctl daemon-reload
+systemctl disable --now \
+  nas-mm-gateway.service \
+  nas-mm-core-meta.service \
+  nas-mm-context-gate.service \
+  nas-mm-thumbnail.service \
+  nas-mm-face-pipeline.service \
+  nas-mm-animal-pipeline.service \
+  nas-mm-video-pipeline.service \
+  nas-mm-index.service \
+  nas-mm-text-index.service \
+  nas-mm-memory-index.service >/dev/null 2>&1 || true
 systemctl unmask nas-mm-docker.service >/dev/null 2>&1 || true
 systemctl enable nas-mm-docker.service
 # Bundle install runs this before install_systemd_services may have run; nas-root/socket may not exist yet.
-# Do not fail the installer — stack start is deferred to install.sh start_services / reboot.
+# Restart the stack only when an image changed; repeat installs should keep running containers hot.
 if systemctl is-active --quiet nas-root.service 2>/dev/null; then
-  systemctl restart nas-mm-docker.service || echo "[install-mm-docker][warn] nas-mm-docker restart failed (fix nas-root/socket then: systemctl start nas-mm-docker.service)" >&2
+  if find "${IMAGE_CHANGE_DIR:-$STACK_ROOT/.install-images-changed}" -type f -print -quit 2>/dev/null | grep -q .; then
+    changed_services="$(find "${IMAGE_CHANGE_DIR:-$STACK_ROOT/.install-images-changed}" -type f -printf '%f ' 2>/dev/null || true)"
+    echo "[install-mm-docker] image changes detected, restarting nas-mm-docker: ${changed_services:-unknown}"
+    systemctl restart nas-mm-docker.service || echo "[install-mm-docker][warn] nas-mm-docker restart failed (fix nas-root/socket then: systemctl start nas-mm-docker.service)" >&2
+  else
+    echo "[install-mm-docker] no MM image changes detected; ensuring nas-mm-docker is started"
+    systemctl start nas-mm-docker.service || echo "[install-mm-docker][warn] nas-mm-docker start failed (fix nas-root/socket then: systemctl start nas-mm-docker.service)" >&2
+  fi
 else
   echo "[install-mm-docker] nas-root not active yet; nas-mm-docker enabled only — start after nas-root (e.g. systemctl start nas-stack.target)"
 fi

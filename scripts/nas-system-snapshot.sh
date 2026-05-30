@@ -98,6 +98,64 @@ echo "[top rss processes]"; ps -eo pid,ppid,user,stat,pcpu,pmem,rss,vsz,etime,co
 echo "[top cpu processes]"; ps -eo pid,ppid,user,stat,pcpu,pmem,rss,vsz,etime,comm,args --sort=-pcpu 2>/dev/null | head -n '"$((TOP_N + 1))"'
 '
 
+shell_section "gpu ai accelerator snapshot" '
+echo "[gpu device nodes]"
+ls -l /dev/nvidia* /dev/dri/* /dev/kfd 2>/dev/null || true
+echo
+
+if command -v nvidia-smi >/dev/null 2>&1; then
+  echo "[nvidia summary]"
+  nvidia-smi 2>/dev/null || true
+  echo
+  echo "[nvidia detailed memory/pids/utilization]"
+  nvidia-smi -q -d MEMORY,UTILIZATION,PERFORMANCE,ACCOUNTING,PIDS 2>/dev/null || true
+  echo
+  echo "[nvidia memory/utilization/accounting]"
+  nvidia-smi --query-gpu=index,name,driver_version,pstate,temperature.gpu,utilization.gpu,utilization.memory,memory.total,memory.used,memory.free,bar1_memory.total,bar1_memory.used,bar1_memory.free,ecc.mode.current,retired_pages.pending,reset_status.reset_required --format=csv 2>/dev/null || true
+  echo
+  echo "[nvidia compute apps]"
+  nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv 2>/dev/null || true
+  echo
+  echo "[nvidia topo]"
+  nvidia-smi topo -m 2>/dev/null || true
+  echo
+  echo "[nvidia pmon one sample]"
+  nvidia-smi pmon -c 1 2>/dev/null || true
+  echo
+  echo "[nvidia dmon one sample]"
+  nvidia-smi dmon -c 1 2>/dev/null || true
+else
+  echo "[nvidia] nvidia-smi not found"
+fi
+echo
+
+if command -v rocm-smi >/dev/null 2>&1; then
+  echo "[rocm summary]"
+  rocm-smi 2>/dev/null || true
+  echo
+  echo "[rocm memory/use/processes]"
+  rocm-smi --showmeminfo vram --showuse --showtemp --showpids 2>/dev/null || true
+else
+  echo "[rocm] rocm-smi not found"
+fi
+echo
+
+if command -v intel_gpu_top >/dev/null 2>&1; then
+  echo "[intel gpu top one sample]"
+  timeout 3 intel_gpu_top -J -s 1000 2>/dev/null | head -c 20000 || true
+  echo
+else
+  echo "[intel] intel_gpu_top not found"
+fi
+echo
+
+echo "[gpu related processes]"
+ps -eo pid,ppid,user,stat,pcpu,pmem,rss,vsz,etime,comm,args 2>/dev/null \
+  | grep -Ei "cuda|nvidia|rocm|hip|vllm|llama|ollama|torch|python|onnx|triton|nas-ai|embed|llm" \
+  | grep -Ev "grep -Ei" \
+  | head -n '"$((TOP_N + 1))"' || true
+'
+
 shell_section "disk filesystem io" '
 echo "[df blocks]"; df -hT 2>/dev/null || true
 echo "[df inodes]"; df -ih 2>/dev/null || true
@@ -142,11 +200,59 @@ for c in $(docker ps -a --format "{{.Names}}" 2>/dev/null); do
 done
 '
 
+  shell_section "ai runtime docker diagnostics" '
+for env_file in "${AI_ENV_FILE:-}" /opt/nas-ai-module/config/runtime.env /opt/nas-stack/apps/ai-system/config/runtime.env; do
+  if [[ -n "$env_file" && -f "$env_file" ]]; then
+    echo "[ai env] loading $env_file"
+    set -a
+    # shellcheck source=/dev/null
+    source "$env_file"
+    set +a
+    break
+  fi
+done
+
+echo "[ai containers]"
+docker ps -a --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null \
+  | grep -Ei "ai|llm|embed|worker|qdrant|nats|torch|vllm|ollama|llama|triton|onnx|cuda|gpu" || true
+echo
+echo "[ai container resource subset]"
+for c in $(docker ps -a --format "{{.Names}}" 2>/dev/null | grep -Ei "ai|llm|embed|worker|qdrant|nats|torch|vllm|ollama|llama|triton|onnx|cuda|gpu" || true); do
+  echo "===$c==="
+  docker inspect "$c" --format "image={{.Config.Image}} status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restart={{.RestartCount}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}" 2>/dev/null || true
+  docker inspect "$c" --format "env={{range .Config.Env}}{{println .}}{{end}}" 2>/dev/null \
+    | grep -Ei "AI_|CUDA|NVIDIA|ROCM|HIP|VLLM|OLLAMA|LLAMA|TORCH|MODEL|GPU|ACCEL|MEM" \
+    | sed -E "s/(TOKEN|KEY|SECRET|PASSWORD)=([^[:space:]]+)/\1=<redacted>/Ig" \
+    | head -n 80 || true
+done
+echo
+echo "[ai runtime http probes]"
+for url in \
+  "http://127.0.0.1:${AI_LLM_HOST_PORT:-8000}/v1/models" \
+  "http://127.0.0.1:${AI_EMBED_HOST_PORT:-7997}/health" \
+  "http://127.0.0.1:${AI_EMBED_HOST_PORT:-7997}/v1/models"; do
+  echo "=== $url ==="
+  curl -fsS --connect-timeout 2 --max-time 8 "$url" 2>&1 | head -c 4000 || true
+  echo
+done
+echo "=== nas-ai-gateway UDS ==="
+curl -fsS --connect-timeout 2 --max-time 8 --unix-socket "${AI_GATEWAY_UNIX_SOCKET:-/run/nas/ai-gateway.sock}" http://unix/healthz 2>&1 | head -c 4000 || true
+echo
+'
+
   shell_section "docker recent warnings" '
 pattern="error|warn|panic|fatal|oom|killed|exception|traceback|failed|timeout"
 for c in $(docker ps --format "{{.Names}}" 2>/dev/null); do
   echo "===$c==="
   docker logs --since "'"$DOCKER_LOG_SINCE"'" --tail 300 "$c" 2>&1 | grep -Eia "$pattern" | tail -n 80 || true
+done
+'
+
+  shell_section "ai recent gpu oom warnings" '
+pattern="cuda|gpu|vram|out of memory|oom|alloc|allocation|fragment|fragmentation|nvidia|rocm|hip|vulkan|llama|torch|triton|onnx|vllm"
+for c in $(docker ps --format "{{.Names}}" 2>/dev/null | grep -Ei "ai|llm|embed|worker|torch|vllm|ollama|llama|triton|onnx|cuda|gpu" || true); do
+  echo "===$c==="
+  docker logs --since "'"$DOCKER_LOG_SINCE"'" --tail 500 "$c" 2>&1 | grep -Eia "$pattern" | tail -n 120 || true
 done
 '
 fi

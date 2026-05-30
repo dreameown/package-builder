@@ -8,7 +8,7 @@ enabled = false
 enabled = false
 hosts = []
 topic = ""
-offsetFile = "/tank/seaweedfs/notification-kafka.offset"
+offsetFile = "/var/lib/seaweedfs/notification-kafka.offset"
 offsetSaveIntervalSeconds = 10
 
 [notification.webhook]

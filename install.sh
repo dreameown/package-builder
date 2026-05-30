@@ -18,6 +18,7 @@ INSTALL_ROOT="${INSTALL_ROOT:-/opt/nas-stack}"
 APP_ROOT="$INSTALL_ROOT/apps"
 AI_APP_ROOT="$APP_ROOT/ai-system"
 MM_DOCKER_APP_ROOT="$APP_ROOT/nas-mm-docker"
+AGENT_TOOLS_APP_ROOT="$APP_ROOT/agent-tools-system"
 FILE_GATEWAY_APP_ROOT="$APP_ROOT/file-gateway"
 PLAYBACK_APP_ROOT="$APP_ROOT/playback-control"
 DATA_ROOT="${DATA_ROOT:-/data}"
@@ -174,7 +175,7 @@ ensure_nas_env_and_dirs() {
   if [[ ! -f "$env_file" ]]; then
     cat > "$env_file" <<'EOF'
 NAS_CONFIG_DIR=/etc/nas
-NAS_SECRETS_DIR=/var/lib/nas/secrets
+NAS_SECRETS_DIR=/secret
 NAS_STATE_DIR=/var/lib/nas
 NAS_LOG_DIR=/var/log/nas
 NAS_RUN_DIR=/run/nas
@@ -183,6 +184,39 @@ NAS_INIT_ROOT=/var/lib/nas-init
 NAS_INSTALL_ROOT=/opt/nas-stack
 EOF
   fi
+
+  set_env_key() {
+    local key="$1" value="$2" tmp
+    tmp="$(mktemp)"
+    if grep -q "^${key}=" "$env_file" 2>/dev/null; then
+      sed "s#^${key}=.*#${key}=${value}#" "$env_file" > "$tmp"
+    else
+      cat "$env_file" > "$tmp"
+      printf '%s=%s\n' "$key" "$value" >> "$tmp"
+    fi
+    install -m 0644 "$tmp" "$env_file"
+    rm -f "$tmp"
+  }
+
+  set_env_key NAS_CONFIG_DIR /etc/nas
+  set_env_key NAS_SECRETS_DIR /secret
+  set_env_key NAS_STATE_DIR /var/lib/nas
+  set_env_key NAS_LOG_DIR /var/log/nas
+  set_env_key NAS_RUN_DIR /run/nas
+  set_env_key NAS_IDENTITY_ROOT /var/lib/nas/identity
+  set_env_key NAS_INIT_ROOT /var/lib/nas-init
+  set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
+  set_env_key NAS_STORAGED_CONFIG_PATH /etc/nas/nas_storaged.json
+  set_env_key NAS_WEED_MOUNT_HOST /data/tank
+  set_env_key NAS_AI_MODELS_REL system/nas-ai/models
+  set_env_key NAS_AI_WORKSPACE_REL system/nas-ai/workspace
+  set_env_key NAS_AI_MODEL_ROOT_HOST /data/tank/system/nas-ai/models
+  set_env_key NAS_AI_WORKSPACE_ROOT_HOST /data/tank/system/nas-ai/workspace
+  set_env_key NAS_AI_MODEL_DIR /data/tank/system/nas-ai/models
+  set_env_key NAS_INDEX_PATH_STRIP_PREFIX /data/tank
+  set_env_key NAS_DOCKER_DATA_DISK_SOURCE /data/tank
+  set_env_key NAS_DOCKER_DATA_DISK_MOUNT_TARGET /data/tank
+  set_env_key NAS_DOCKER_WORKSPACE_ROOT /data/tank/nas-workspaces
 
   # shellcheck disable=SC1090
   source "$env_file"
@@ -203,8 +237,78 @@ EOF
   if ! grep -q '^NAS_SEAWEEDFS_VACUUM_THRESHOLD=' "$env_file" 2>/dev/null; then
     echo "NAS_SEAWEEDFS_VACUUM_THRESHOLD=0.30" >> "$env_file"
   fi
+  if ! grep -q '^NEXUSGEN_AGENT_HOME=' "$env_file" 2>/dev/null; then
+    echo "NEXUSGEN_AGENT_HOME=${NAS_STATE_DIR:-/var/lib/nas}/intelligent-agent" >> "$env_file"
+  fi
+  if ! grep -q '^NEXUSGEN_AGENT_WORKSPACE_DIR=' "$env_file" 2>/dev/null; then
+    echo "NEXUSGEN_AGENT_WORKSPACE_DIR=${NAS_STATE_DIR:-/var/lib/nas}/intelligent-agent/workspaces" >> "$env_file"
+  fi
+  if ! grep -q '^NEXUSGEN_AGENT_ATTACHMENT_DIR=' "$env_file" 2>/dev/null; then
+    echo "NEXUSGEN_AGENT_ATTACHMENT_DIR=${NAS_STATE_DIR:-/var/lib/nas}/intelligent-agent/attachments" >> "$env_file"
+  fi
+  if ! grep -q '^AGENT_TOOLS_HOME=' "$env_file" 2>/dev/null; then
+    echo "AGENT_TOOLS_HOME=${NAS_STATE_DIR:-/var/lib/nas}/agent-tools-system" >> "$env_file"
+  fi
+  if ! grep -q '^AGENT_TOOLS_SOCKET_PATH=' "$env_file" 2>/dev/null; then
+    echo "AGENT_TOOLS_SOCKET_PATH=${NAS_RUN_DIR:-/run/nas}/agent-tools-system/agent.sock" >> "$env_file"
+  fi
+  if ! grep -q '^AGENT_TOOLS_SERVICE_NAME=' "$env_file" 2>/dev/null; then
+    echo "AGENT_TOOLS_SERVICE_NAME=agent-tools" >> "$env_file"
+  fi
+  if ! grep -q '^CHAT_API_BASE_URL=' "$env_file" 2>/dev/null; then
+    echo "CHAT_API_BASE_URL=http+unix://${NAS_RUN_DIR:-/run/nas}/ai-gateway.sock:/v1" >> "$env_file"
+  fi
+  if ! grep -q '^AI_GATEWAY_UNIX_SOCKET=' "$env_file" 2>/dev/null; then
+    echo "AI_GATEWAY_UNIX_SOCKET=${NAS_RUN_DIR:-/run/nas}/ai-gateway.sock" >> "$env_file"
+  fi
+  if ! grep -q '^NEXUSGEN_AGENT_TRANSPORT=' "$env_file" 2>/dev/null; then
+    echo "NEXUSGEN_AGENT_TRANSPORT=socket" >> "$env_file"
+  fi
+  if ! grep -q '^NEXUSGEN_AGENT_POLICIES_FILE=' "$env_file" 2>/dev/null; then
+    echo "NEXUSGEN_AGENT_POLICIES_FILE=${NAS_CONFIG_DIR:-/etc/nas}/agent-policies.json" >> "$env_file"
+  fi
   if ! grep -q '^NAS_ZFS_SCRUB_INTERVAL_DAYS=' "$env_file" 2>/dev/null; then
     echo "NAS_ZFS_SCRUB_INTERVAL_DAYS=30" >> "$env_file"
+  fi
+
+  # shellcheck disable=SC1090
+  source "$env_file"
+
+  if [[ ! -f "${NEXUSGEN_AGENT_POLICIES_FILE:-${NAS_CONFIG_DIR:-/etc/nas}/agent-policies.json}" ]]; then
+    cat > "${NEXUSGEN_AGENT_POLICIES_FILE:-${NAS_CONFIG_DIR:-/etc/nas}/agent-policies.json}" <<'EOF'
+{
+  "chat": {
+    "engine": "local-model",
+    "maxSteps": 1,
+    "maxToolCalls": 0,
+    "tools": { "enabled": false },
+    "memory": { "mode": "read-light" },
+    "skills": { "enabled": false },
+    "artifacts": { "enabled": false },
+    "prompt": { "profile": "chat" }
+  },
+  "agent": {
+    "engine": "local-agent",
+    "maxSteps": 5,
+    "maxToolCalls": 12,
+    "tools": { "enabled": true },
+    "memory": { "mode": "read-write" },
+    "skills": { "enabled": true },
+    "artifacts": { "enabled": true },
+    "prompt": { "profile": "agent" }
+  },
+  "intelligent": {
+    "engine": "local-agent",
+    "maxSteps": 8,
+    "maxToolCalls": 16,
+    "tools": { "enabled": true },
+    "memory": { "mode": "full" },
+    "skills": { "enabled": true },
+    "artifacts": { "enabled": true },
+    "prompt": { "profile": "intelligent" }
+  }
+}
+EOF
   fi
 
   mkdir -p \
@@ -218,10 +322,134 @@ EOF
     "${NAS_RUN_DIR}" \
     "${NAS_IDENTITY_ROOT}" \
     "${NAS_INIT_ROOT}" \
-    "${NAS_THUMBNAIL_CACHE_DIR:-${NAS_STATE_DIR}/mm-index/thumbnails}"
+    "${NAS_THUMBNAIL_CACHE_DIR:-${NAS_STATE_DIR}/mm-index/thumbnails}" \
+    "${NEXUSGEN_AGENT_HOME:-${NAS_STATE_DIR}/intelligent-agent}" \
+    "${NEXUSGEN_AGENT_WORKSPACE_DIR:-${NAS_STATE_DIR}/intelligent-agent/workspaces}" \
+    "${NEXUSGEN_AGENT_ATTACHMENT_DIR:-${NAS_STATE_DIR}/intelligent-agent/attachments}" \
+    "${AGENT_TOOLS_HOME:-${NAS_STATE_DIR}/agent-tools-system}" \
+    "$(dirname "${AGENT_TOOLS_SOCKET_PATH:-${NAS_RUN_DIR}/agent-tools-system/agent.sock}")" \
+    "$(dirname "${AI_GATEWAY_UNIX_SOCKET:-${NAS_RUN_DIR}/ai-gateway.sock}")"
 
   chmod 0755 "${NAS_CONFIG_DIR}" "${NAS_STATE_DIR}" "${NAS_LOG_DIR}" "${NAS_RUN_DIR}" "${NAS_INIT_ROOT}" || true
   chmod 0700 "${NAS_SECRETS_DIR}" "${NAS_SECRETS_DIR}/certs" "${NAS_SECRETS_DIR}/keys" "${NAS_SECRETS_DIR}/iroh" "${NAS_IDENTITY_ROOT}" || true
+}
+
+ensure_default_storaged_layout() {
+  local cfg_path="${NAS_STORAGED_CONFIG_PATH:-/etc/nas/nas_storaged.json}"
+  mkdir -p "$(dirname "$cfg_path")" /data/tank /data/tank/system/nas-ai/models /data/tank/system/nas-ai/workspace
+  if [[ ! -f "$cfg_path" ]]; then
+    cat > "$cfg_path" <<'EOF'
+{
+  "version": 1,
+  "weed_bin": "/usr/local/bin/weed",
+  "port_range": { "start": 19000, "end": 29999 },
+  "pools": []
+}
+EOF
+  fi
+  python3 - "$cfg_path" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+
+cfg["version"] = 1
+cfg.setdefault("weed_bin", "/usr/local/bin/weed")
+cfg.setdefault("port_range", {"start": 19000, "end": 29999})
+
+pools = cfg.get("pools")
+if not isinstance(pools, list):
+    pools = []
+
+canonical = {
+    "id": "tank",
+    "root_dir": "/tank",
+    "data_dir": "/tank/seaweedfs",
+    "mount_dir": "/data/tank",
+    "enabled": True,
+    "collection": "default",
+    "allow_others": True,
+    "cache_capacity_mb": 512,
+    "dir_auto_create": True,
+    "peers": "none",
+    "ports": {"master": 9333, "volume": 18080, "filer": 18888},
+}
+
+found = False
+cleaned = []
+for pool in pools:
+    if not isinstance(pool, dict):
+        continue
+    if pool.get("id") == "tank":
+        pool.update(canonical)
+        found = True
+    cleaned.append(pool)
+if not found:
+    cleaned.insert(0, canonical)
+cfg["pools"] = cleaned
+
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+import os
+os.replace(tmp, path)
+PY
+  chmod 0644 "$cfg_path" || true
+}
+
+restart_default_storaged_pool_units() {
+  systemctl daemon-reload || true
+  if systemctl list-unit-files seaweedfs-tank-mount.service >/dev/null 2>&1; then
+    systemctl stop seaweedfs-tank-mount.service || true
+  fi
+  sleep 1
+  if findmnt -rn /data/tank >/dev/null 2>&1; then
+    umount /data/tank >/dev/null 2>&1 || umount -l /data/tank >/dev/null 2>&1 || warn "failed to unmount stale /data/tank"
+  fi
+  if findmnt -rn /mnt/tank >/dev/null 2>&1; then
+    umount /mnt/tank >/dev/null 2>&1 || umount -l /mnt/tank >/dev/null 2>&1 || warn "failed to unmount legacy /mnt/tank"
+  fi
+  mkdir -p /data/tank || true
+  if systemctl list-unit-files seaweedfs-tank-server.service >/dev/null 2>&1; then
+    systemctl restart seaweedfs-tank-server.service || warn "restart seaweedfs-tank-server.service failed"
+  fi
+  if systemctl list-unit-files seaweedfs-tank-mount.service >/dev/null 2>&1; then
+    systemctl start seaweedfs-tank-mount.service || warn "start seaweedfs-tank-mount.service failed"
+  fi
+  mkdir -p /data/tank/system/nas-ai/models /data/tank/system/nas-ai/workspace /data/tank/nas-workspaces || true
+  if findmnt -rn /mnt/tank >/dev/null 2>&1; then
+    umount /mnt/tank >/dev/null 2>&1 || umount -l /mnt/tank >/dev/null 2>&1 || warn "legacy /mnt/tank still mounted"
+  fi
+}
+
+cleanup_legacy_storaged_test_units() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  local unit
+  while IFS= read -r unit; do
+    [[ -n "$unit" ]] || continue
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/$unit" "/usr/lib/systemd/system/$unit" "/lib/systemd/system/$unit"
+  done < <(
+    systemctl list-unit-files --no-legend 'seaweedfs-test*.service' 'nas-storaged-test*.service' 2>/dev/null \
+      | awk '{print $1}' \
+      | sort -u
+  )
+  systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
+cleanup_legacy_openclaw_unit() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  local unit="/etc/systemd/system/nas-openclaw.service"
+  [[ -f "$unit" ]] || return 0
+  if grep -Eq 'WorkingDirectory=.*openclaw|manage-openclaw' "$unit" \
+    && ! find "$BUNDLE_ROOT" "$APPS_DIR" -iname '*openclaw*' -print -quit 2>/dev/null | grep -q .; then
+    log "disabling stale nas-openclaw.service (not part of this bundle)"
+    systemctl disable --now nas-openclaw.service >/dev/null 2>&1 || true
+    systemctl reset-failed nas-openclaw.service >/dev/null 2>&1 || true
+  fi
 }
 
 install_error_log_wrapper() {
@@ -258,8 +486,8 @@ install_index_maintenance_tools() {
   cat > /etc/systemd/system/nas-index-maintenance.service <<'EOF'
 [Unit]
 Description=NAS index maintenance
-After=nas-mm-docker.service qdrant.service
-Wants=nas-mm-docker.service qdrant.service
+After=nas-mm-docker.service nas-infra-qdrant.service
+Wants=nas-mm-docker.service nas-infra-qdrant.service
 
 [Service]
 Type=oneshot
@@ -467,6 +695,9 @@ EOF
 
 setup_npm_mirror_cn() {
   npm config set registry "$NPM_REGISTRY" --global
+  if command -v pnpm >/dev/null 2>&1; then
+    pnpm config set registry "$NPM_REGISTRY" --global
+  fi
 }
 
 install_base_dependencies() {
@@ -608,6 +839,28 @@ ensure_pm2() {
   log "pm2 installed: $(pm2 -v 2>/dev/null || echo ok)"
 }
 
+ensure_pnpm() {
+  if command -v pnpm >/dev/null 2>&1; then
+    log "pnpm already installed: $(pnpm -v)"
+    return 0
+  fi
+
+  ensure_cmd npm
+  local pnpm_version="${PNPM_VERSION:-10.30.3}"
+  log "pnpm not found; installing pnpm@$pnpm_version"
+  if command -v corepack >/dev/null 2>&1; then
+    export COREPACK_NPM_REGISTRY="$NPM_REGISTRY"
+    corepack enable
+    corepack prepare "pnpm@$pnpm_version" --activate
+    hash -r 2>/dev/null || true
+  fi
+  if ! command -v pnpm >/dev/null 2>&1; then
+    npm install -g "pnpm@$pnpm_version" --registry "$NPM_REGISTRY" --no-audit --no-fund
+  fi
+  pnpm config set registry "$NPM_REGISTRY" --global
+  log "pnpm installed: $(pnpm -v)"
+}
+
 ensure_pm2_startup_for_root() {
   # install.sh is expected to run as root. Persist PM2 process list across reboots.
   if ! command -v pm2 >/dev/null 2>&1; then
@@ -693,6 +946,12 @@ ensure_docker_if_missing() {
     log "docker already installed: $(docker --version 2>/dev/null || echo ok)"
     # Ensure daemon uses CN registry mirrors (best-effort).
     setup_docker_mirror_cn || true
+    systemctl enable --now docker.service >/dev/null 2>&1 || systemctl restart docker.service >/dev/null 2>&1 || true
+    if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev/null 2>&1; then
+      log "docker compose not found; installing compose plugin"
+      apt-get update >/dev/null 2>&1 || true
+      apt-get install -y docker-compose-plugin >/dev/null 2>&1 || apt-get install -y docker-compose >/dev/null 2>&1 || true
+    fi
     return 0
   fi
 
@@ -704,10 +963,17 @@ ensure_docker_if_missing() {
   esac
 
   log "docker not found; installing docker (best-effort)"
-  install_docker || warn "docker install failed (best-effort); continue"
+  install_docker || {
+    echo "[install] docker install failed; intelligent agent runtime requires docker" >&2
+    exit 1
+  }
   # Configure registry mirrors only when docker exists.
   if command -v docker >/dev/null 2>&1; then
     setup_docker_mirror_cn || true
+    systemctl enable --now docker.service >/dev/null 2>&1 || systemctl restart docker.service >/dev/null 2>&1 || true
+  else
+    echo "[install] docker command still missing after install" >&2
+    exit 1
   fi
 }
 
@@ -791,9 +1057,15 @@ validate_bundle_layout() {
     must_exist "$APPS_DIR/ai-system/deploy/systemd/nas-ai-runtime-watchdog.timer"
   fi
 
-  # nas-mm docker stack (index core + multimodal modules)
-  must_exist "$APPS_DIR/nas-mm-docker/docker-compose.yml"
+  # nas-mm runtime is Docker + Unix sockets. The compose stack must not publish ports.
   must_exist "$APPS_DIR/nas-mm-docker/install-mm-docker.sh"
+
+  # intelligent agent sidecar is Docker-first and socket-only.
+  must_exist "$APPS_DIR/agent-tools-system/docker-compose.yml"
+  must_exist "$APPS_DIR/agent-tools-system/Dockerfile"
+  must_exist "$APPS_DIR/agent-tools-system/package.json"
+  must_exist "$APPS_DIR/agent-tools-system/package-lock.json"
+  must_exist "$APPS_DIR/agent-tools-system/dist/index.js"
 
   must_exist "$APPS_DIR/file-gateway/bin"
   must_exist "$APPS_DIR/file-gateway/config/config.json"
@@ -804,6 +1076,7 @@ validate_bundle_layout() {
 
   must_exist "$BIN_DIR/nas-root-linux-$arch"
   must_exist "$BIN_DIR/nas-user-linux-$arch"
+  must_exist "$BIN_DIR/nas-client-agent-linux-$arch"
 }
 
 install_bundled_binaries() {
@@ -816,10 +1089,13 @@ install_bundled_binaries() {
     warn "iroh binary missing in bundle/bin/iroh"
   fi
 
-  if [[ -x "$BIN_DIR/nas-client-agent" ]]; then
+  if [[ -x "$BIN_DIR/nas-client-agent-linux-$arch" ]]; then
+    install -m 0755 "$BIN_DIR/nas-client-agent-linux-$arch" /usr/local/bin/nas-client-agent
+  elif [[ -x "$BIN_DIR/nas-client-agent" ]]; then
     install -m 0755 "$BIN_DIR/nas-client-agent" /usr/local/bin/nas-client-agent
   else
-    warn "nas-client-agent binary missing in bundle/bin/nas-client-agent"
+    echo "[install] required nas-client-agent binary missing in bundle/bin/nas-client-agent-linux-$arch" >&2
+    exit 1
   fi
 
   if [[ -x "$BIN_DIR/nas-root-linux-$arch" ]]; then
@@ -848,7 +1124,7 @@ install_bundled_binaries() {
     bn="$(basename "$f")"
 
     case "$bn" in
-      iroh|nas-client-agent|"nas-root-linux-$arch"|"nas-user-linux-$arch")
+      iroh|nas-client-agent|nas-client-agent-linux-*|"nas-root-linux-$arch"|"nas-user-linux-$arch")
         continue
         ;;
       *.exe|*-windows-*|*-darwin-*)
@@ -862,27 +1138,6 @@ install_bundled_binaries() {
     install -m 0755 "$f" "/usr/local/bin/$bn"
   done
   shopt -u nullglob
-}
-
-install_nas_index_system_wrapper() {
-  local arch
-  arch="$(arch_to_go "$(uname -m)")"
-
-  # 创建 nas-index-system 启动器脚本（符号链接到 apps 目录的 manage.sh）
-  local index_app_root="${APP_ROOT}/nas-index-system"
-  local wrapper_script="/usr/local/bin/nas-index-system"
-
-  if [[ -f "$index_app_root/scripts/manage.sh" ]]; then
-    cat > "$wrapper_script" <<EOF
-#!/usr/bin/env bash
-# Wrapper for nas-index-system service
-exec "$index_app_root/scripts/manage.sh" "\$@"
-EOF
-    chmod +x "$wrapper_script"
-    log "installed nas-index-system wrapper script at $wrapper_script"
-  else
-    warn "nas-index-system manage.sh not found, skipping wrapper install"
-  fi
 }
 
 install_etc_configs() {
@@ -905,457 +1160,151 @@ install_etc_configs() {
   shopt -u nullglob
 }
 
-install_python_deps_for_nas_index_system() {
-  log "installing Python dependencies for nas-index-system workers"
-  local index_app_root="$INDEX_APP_ROOT"
-  local venv_dir="$index_app_root/venv"
-  local requirements_file="$index_app_root/python/requirements.txt"
-
-  if [[ ! -f "$requirements_file" ]]; then
-    warn "nas-index-system requirements.txt not found, skip Python deps install"
-    return 0
-  fi
-
-  ensure_cmd python3
-
-  log "creating Python virtualenv for nas-index-system at $venv_dir"
-  if ! python3 -m venv "$venv_dir" 2>/dev/null; then
-    warn "venv creation failed, attempting to install python3-venv package"
-    if command -v apt-get >/dev/null 2>&1; then
-      apt-get update && apt-get install -y python3-venv || warn "failed to install python3-venv via apt-get"
-    fi
-    # Retry venv creation after installing python3-venv
-    python3 -m venv "$venv_dir" || {
-      warn "venv creation still failing, trying --without-pip"
-      python3 -m venv --without-pip "$venv_dir" || true
-    }
-  fi
-
-  local pip_cmd=""
-  if [[ -x "$venv_dir/bin/pip" ]]; then
-    pip_cmd="$venv_dir/bin/pip"
-  elif [[ -x "$venv_dir/bin/pip3" ]]; then
-    pip_cmd="$venv_dir/bin/pip3"
-  else
-    # Try to bootstrap pip using ensurepip module
-    warn "pip not found in venv, bootstrapping with ensurepip"
-    "$venv_dir/bin/python3" -m ensurepip --default-pip || true
-    if [[ -x "$venv_dir/bin/pip" ]]; then
-      pip_cmd="$venv_dir/bin/pip"
-    elif [[ -x "$venv_dir/bin/pip3" ]]; then
-      pip_cmd="$venv_dir/bin/pip3"
-    else
-      # Last resort: download get-pip.py
-      warn "ensurepip failed, downloading get-pip.py via wget"
-      if command -v wget >/dev/null 2>&1; then
-        wget -qO "${TMPDIR:-/tmp}/get-pip.py" https://bootstrap.pypa.io/get-pip.py
-      else
-        warn "wget not available, cannot bootstrap pip"
-      fi
-      if [[ -f "${TMPDIR:-/tmp}/get-pip.py" ]]; then
-        "$venv_dir/bin/python3" "${TMPDIR:-/tmp}/get-pip.py" || warn "get-pip.py bootstrap failed"
-        rm -f "${TMPDIR:-/tmp}/get-pip.py"
-      fi
-      if [[ -x "$venv_dir/bin/pip" ]]; then
-        pip_cmd="$venv_dir/bin/pip"
-      elif [[ -x "$venv_dir/bin/pip3" ]]; then
-        pip_cmd="$venv_dir/bin/pip3"
-      else
-        echo "Failed to set up pip in virtualenv, cannot install Python dependencies" >&2
-        return 1
-      fi
-    fi
-  fi
-
-  log "installing Python dependencies using $pip_cmd"
-  TMPDIR="${TMPDIR:-${INSTALLER_TMPDIR}}" \
-    PIP_CACHE_DIR="${PIP_CACHE_DIR:-${INSTALLER_PIP_CACHE_DIR}}" \
-    PIP_INDEX_URL="${PIP_INDEX_URL}" \
-    PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
-    PIP_DEFAULT_TIMEOUT="${INSTALLER_PIP_TIMEOUT_S}" \
-    "$pip_cmd" install --retries "${INSTALLER_PIP_RETRIES}" --timeout "${INSTALLER_PIP_TIMEOUT_S}" -r "$requirements_file" || warn "pip install failed for nas-index-system"
-
-  log "nas-index-system Python dependencies installed"
-}
-
-install_mm_detector_deps_for_nas_index_system() {
-  log "installing multimodal detector dependencies for nas-index-system"
-  local index_app_root="$INDEX_APP_ROOT"
-  local venv_dir="$index_app_root/venv"
-  local pip_cmd=""
-  local py_cmd=""
-  local model_dir="$index_app_root/models"
-  local yolo_model="$model_dir/yolo11n.pt"
-  local face_model="$model_dir/haarcascade_frontalface_default.xml"
-
-  apt-get install -y libgl1 libglib2.0-0 ffmpeg pkg-config python3-dev || warn "install system multimedia deps failed"
-
-  if [[ -x "$venv_dir/bin/pip" ]]; then
-    pip_cmd="$venv_dir/bin/pip"
-  elif [[ -x "$venv_dir/bin/pip3" ]]; then
-    pip_cmd="$venv_dir/bin/pip3"
-  else
-    warn "pip missing in nas-index-system venv, skip MM python deps"
-    return 0
-  fi
-  if [[ -x "$venv_dir/bin/python3" ]]; then
-    py_cmd="$venv_dir/bin/python3"
-  elif [[ -x "$venv_dir/bin/python" ]]; then
-    py_cmd="$venv_dir/bin/python"
-  else
-    warn "python missing in nas-index-system venv, skip MM python deps"
-    return 0
-  fi
-
-  # Official CPU-only mode (requested): install torch/torchvision from torch CPU index first.
-  if [[ "${MM_SKIP_TORCH_PREINSTALL:-0}" != "1" ]]; then
-    # shellcheck disable=SC2206
-    local mm_torch_packages=( ${MM_TORCH_PACKAGES} )
-    TMPDIR="${TMPDIR:-${INSTALLER_TMPDIR}}" \
-      PIP_CACHE_DIR="${PIP_CACHE_DIR:-${INSTALLER_PIP_CACHE_DIR}}" \
-      PIP_DEFAULT_TIMEOUT="${INSTALLER_PIP_TIMEOUT_S}" \
-      "$pip_cmd" install --retries "${INSTALLER_PIP_RETRIES}" --timeout "${INSTALLER_PIP_TIMEOUT_S}" \
-        --index-url "${MM_TORCH_INDEX_URL}" \
-        "${mm_torch_packages[@]}" || warn "cpu torch preinstall failed (MM_TORCH_PACKAGES=${MM_TORCH_PACKAGES})"
-  fi
-
-  # Then install YOLO stack from PyPI mirror.
-  TMPDIR="${TMPDIR:-${INSTALLER_TMPDIR}}" \
-    PIP_CACHE_DIR="${PIP_CACHE_DIR:-${INSTALLER_PIP_CACHE_DIR}}" \
-    PIP_INDEX_URL="${PIP_INDEX_URL}" \
-    PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
-    PIP_DEFAULT_TIMEOUT="${INSTALLER_PIP_TIMEOUT_S}" \
-    "$pip_cmd" install --retries "${INSTALLER_PIP_RETRIES}" --timeout "${INSTALLER_PIP_TIMEOUT_S}" \
-      --prefer-binary \
-      --only-binary=:all: \
-      ultralytics opencv-python-headless || warn "install ultralytics/opencv failed"
-
-  mkdir -p "$model_dir"
-
-  # Prefer bundled model artifacts, fallback to network auto-download.
-  if [[ -f "$DOWNLOADS_DIR/mm-yolo11n.pt" ]]; then
-    cp -f "$DOWNLOADS_DIR/mm-yolo11n.pt" "$yolo_model"
-  elif [[ -n "${MM_YOLO_WEIGHTS_URL:-}" ]]; then
-    wget -qO "$yolo_model" "$MM_YOLO_WEIGHTS_URL" || warn "download yolo model failed: $MM_YOLO_WEIGHTS_URL"
-  else
-    warn "MM_YOLO_WEIGHTS_URL empty; yolo model not downloaded"
-  fi
-  sha256_verify_optional "$yolo_model" "${MM_YOLO_WEIGHTS_SHA256:-}" || true
-
-  if [[ -f "$DOWNLOADS_DIR/mm-face-cascade.xml" ]]; then
-    cp -f "$DOWNLOADS_DIR/mm-face-cascade.xml" "$face_model"
-  elif [[ -n "${MM_FACE_CASCADE_URL:-}" ]]; then
-    wget -qO "$face_model" "$MM_FACE_CASCADE_URL" || warn "download face cascade failed: $MM_FACE_CASCADE_URL"
-  else
-    warn "MM_FACE_CASCADE_URL empty; face cascade not downloaded"
-  fi
-  sha256_verify_optional "$face_model" "${MM_FACE_CASCADE_SHA256:-}" || true
-
-  # Warm up YOLO weights cache best-effort to avoid first-request latency spikes.
-  if [[ -f "$yolo_model" ]]; then
-    "$py_cmd" - <<PY || true
-from ultralytics import YOLO
-YOLO(r"$yolo_model")
-print("yolo model ready")
-PY
-  fi
-
-  log "multimodal detector dependencies installed (best-effort)"
-}
-
-install_bundled_ai_model_artifacts() {
-  if ! install_uses_ai_docker_runtime; then
-    log "dev profile: skip bundled local AI model artifacts"
-    return 0
-  fi
-
-  if [[ -f "$AI_APP_ROOT/config/runtime.env" ]]; then
-    # shellcheck source=/dev/null
-    source "$AI_APP_ROOT/config/runtime.env"
-  fi
-
-  local host_mount_root="${NAS_WEED_MOUNT_HOST:-/opt/nas}"
-  local models_rel="${NAS_AI_MODELS_REL:-system/nas-ai/models}"
-  local models_host_dir="${NAS_AI_MODEL_ROOT_HOST:-${host_mount_root}/${models_rel}}"
-  local face_zip="$DOWNLOADS_DIR/insightface-buffalo_l.zip"
-  local face_root="$models_host_dir/private/face-main/insightface"
-  local face_models_dir="$face_root/models"
-  local face_model_dir="$face_models_dir/buffalo_l"
-
-  if [[ ! -f "$face_zip" ]]; then
-    warn "InsightFace buffalo_l bundle missing; face-model-service may try GitHub on first use: $face_zip"
-    return 0
-  fi
-
-  if ! sha256_verify_optional "$face_zip" "${INSIGHTFACE_BUFFALO_L_SHA256:-}"; then
-    warn "skip InsightFace buffalo_l install due to checksum mismatch"
-    return 0
-  fi
-
-  mkdir -p "$face_models_dir"
-  if [[ -d "$face_model_dir" ]] && find "$face_model_dir" -maxdepth 1 -type f -name '*.onnx' -print -quit | grep -q .; then
-    log "InsightFace buffalo_l already installed: $face_model_dir"
-    return 0
-  fi
-
-  if ! command -v unzip >/dev/null 2>&1; then
-    warn "unzip missing; cannot expand $face_zip"
-    return 0
-  fi
-
-  log "installing InsightFace buffalo_l model to $face_model_dir"
-  local staging tmp_dir source_dir first_onnx
-  staging="$(mktemp -d "$face_models_dir/.buffalo_l.unpack.XXXXXX")"
-  tmp_dir="${face_model_dir}.tmp.$$"
-  rm -rf "$tmp_dir"
-
-  if ! unzip -q "$face_zip" -d "$staging"; then
-    warn "failed to unzip InsightFace buffalo_l archive: $face_zip"
-    rm -rf "$staging" "$tmp_dir"
-    return 0
-  fi
-
-  source_dir="$staging/buffalo_l"
-  if [[ ! -d "$source_dir" ]]; then
-    first_onnx="$(find "$staging" -type f -name '*.onnx' -print -quit || true)"
-    if [[ -n "$first_onnx" ]]; then
-      source_dir="$(dirname "$first_onnx")"
-    fi
-  fi
-  if [[ ! -d "$source_dir" ]]; then
-    warn "InsightFace archive has no buffalo_l model directory: $face_zip"
-    rm -rf "$staging" "$tmp_dir"
-    return 0
-  fi
-
-  mkdir -p "$tmp_dir"
-  cp -R "$source_dir/." "$tmp_dir/"
-  if ! find "$tmp_dir" -maxdepth 1 -type f -name '*.onnx' -print -quit | grep -q .; then
-    warn "InsightFace archive unpacked but no ONNX files found: $face_zip"
-    rm -rf "$staging" "$tmp_dir"
-    return 0
-  fi
-
-  rm -rf "$face_model_dir"
-  mv "$tmp_dir" "$face_model_dir"
-  rm -rf "$staging"
-  chmod -R a+rX "$face_root" 2>/dev/null || true
-  log "InsightFace buffalo_l model installed"
-}
-
-cleanup_legacy_storaged_test_units() {
-  if ! command -v systemctl >/dev/null 2>&1; then
-    return 0
-  fi
-  systemctl disable --now \
-    seaweedfs-test.target \
-    seaweedfs-test-server.service \
-    seaweedfs-test-mount.service >/dev/null 2>&1 || true
-  rm -f \
-    /etc/systemd/system/seaweedfs-test.target \
-    /etc/systemd/system/seaweedfs-test-server.service \
-    /etc/systemd/system/seaweedfs-test-mount.service
-}
-
 deploy_node_apps() {
-  stop_pm2_node_apps_best_effort() {
-    if command -v pm2 >/dev/null 2>&1; then
-      pm2 delete nexusgen >/dev/null 2>&1 || true
-      pm2 delete nexusgen-server >/dev/null 2>&1 || true
-      pm2 delete nas-backend >/dev/null 2>&1 || true
-      pm2 delete nexusgen-edge-proxy >/dev/null 2>&1 || true
+  log "deploying PM2 node apps"
+  ensure_pnpm
+  local app
+  for app in edge-proxy nexusgen-server; do
+    local src="$APPS_DIR/$app"
+    local dst="$APP_ROOT/$app"
+    if [[ ! -d "$src" ]]; then
+      echo "[install][error] required node app missing: $src" >&2
+      exit 1
     fi
-  }
+    mkdir -p "$dst"
 
-  install_node_deps_for_app() {
-    local app_root="$1"
-    local app_dist="$app_root/dist"
-    if [[ -f "$app_dist/package-lock.json" ]]; then
-      (cd "$app_dist" && npm ci --omit=dev --registry "$NPM_REGISTRY")
-    elif [[ -f "$app_root/package-lock.json" ]]; then
-      cp "$app_root/package-lock.json" "$app_dist/package-lock.json"
-      (cd "$app_dist" && npm ci --omit=dev --registry "$NPM_REGISTRY")
-    else
-      (cd "$app_dist" && npm install --omit=dev --registry "$NPM_REGISTRY")
+    rm -rf "$dst/dist"
+    [[ "$app" != "edge-proxy" ]] || rm -rf "$dst/config"
+    rm -f "$dst/package.json" "$dst/package-lock.json" "$dst/pm2.config.cjs" "$dst/runtime-bootstrap.cjs"
+    cp -R "$src/." "$dst/"
+
+    if [[ ! -f "$dst/package-lock.json" ]]; then
+      echo "[install][error] required node lockfile missing: $dst/package-lock.json" >&2
+      exit 1
     fi
-  }
-
-  verify_node_app_runtime() {
-    local name="$1"
-    local app_dist="$2"
-    local env_file="$app_dist/.env.runtime"
-    local log_file
-    log_file="$(mktemp)"
-
-    (cd "$app_dist" && node --check index.js) || {
-      warn "$name node syntax check failed"
-      return 1
-    }
-    while IFS= read -r js_file; do
-      (cd "$app_dist" && node --check "$js_file") || {
-        warn "$name node syntax check failed: $app_dist/$js_file"
-        return 1
-      }
-    done < <(cd "$app_dist" && find . -path './node_modules' -prune -o -type f -name '*.js' -print)
-
-    if command -v timeout >/dev/null 2>&1; then
-      set +e
-      (
-        cd "$app_dist" || exit 1
-        set -a
-        [[ -f "$env_file" ]] && . "$env_file"
-        set +a
-        entry="index.js"
-        [[ -f runtime-bootstrap.cjs ]] && entry="runtime-bootstrap.cjs"
-        timeout 8s node --trace-uncaught --trace-warnings --enable-source-maps "$entry"
-      ) >"$log_file" 2>&1
-      local rc=$?
-      set -e
-      if [[ "$rc" -ne 0 && "$rc" -ne 124 ]]; then
-        if grep -E "Unexpected token 'import'|Cannot find module|ERR_MODULE|SyntaxError" "$log_file" >/dev/null 2>&1; then
-          cat "$log_file" >&2
-          rm -f "$log_file"
-          return 1
-        fi
-        warn "$name smoke run exited non-zero (likely dependency service not ready); first lines:"
-        sed -n '1,40p' "$log_file" >&2 || true
+    (
+      cd "$dst"
+      node_app_hash=""
+      node_app_hash="$(
+        {
+          sha256sum package-lock.json
+          sha256sum package.json
+        } | sha256sum | awk '{print $1}'
+      )"
+      if [[ ! -f pnpm-lock.yaml || ! -f .node-app-input.sha256 || "$(cat .node-app-input.sha256)" != "$node_app_hash" ]]; then
+        rm -f pnpm-lock.yaml
+        pnpm import
+        printf '%s\n' "$node_app_hash" > .node-app-input.sha256
       fi
-    fi
-    rm -f "$log_file"
-  }
-
-  # During upgrades, the old Node process may still have its cwd under APP_ROOT.
-  # If we delete that directory while the process is running, later calls to
-  # process.cwd() can throw uv_cwd ENOENT. Stop services before replacing files.
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl stop edge-proxy.service nexusgen-server.service >/dev/null 2>&1 || true
-  fi
-  stop_pm2_node_apps_best_effort
-
-  mkdir -p "$APP_ROOT"
-  rm -rf "$APP_ROOT/nexusgen-server" "$APP_ROOT/edge-proxy"
-  mkdir -p "$APP_ROOT/nexusgen-server" "$APP_ROOT/edge-proxy"
-
-  # Deploy runtime-only files under dist to avoid carrying build-time extras.
-  cp -R "$APPS_DIR/nexusgen-server/dist" "$APP_ROOT/nexusgen-server/"
-  cp -R "$APPS_DIR/edge-proxy/dist" "$APP_ROOT/edge-proxy/"
-  if [[ ! -f "$APP_ROOT/nexusgen-server/dist/package.json" ]]; then
-    cp "$APPS_DIR/nexusgen-server/package.json" "$APP_ROOT/nexusgen-server/dist/package.json"
-  fi
-  if [[ ! -f "$APP_ROOT/edge-proxy/dist/package.json" ]]; then
-    cp "$APPS_DIR/edge-proxy/package.json" "$APP_ROOT/edge-proxy/dist/package.json"
-  fi
-  if [[ -f "$APPS_DIR/nexusgen-server/runtime-bootstrap.cjs" ]]; then
-    cp "$APPS_DIR/nexusgen-server/runtime-bootstrap.cjs" "$APP_ROOT/nexusgen-server/dist/runtime-bootstrap.cjs"
-  fi
-  if [[ -f "$APPS_DIR/edge-proxy/runtime-bootstrap.cjs" ]]; then
-    cp "$APPS_DIR/edge-proxy/runtime-bootstrap.cjs" "$APP_ROOT/edge-proxy/dist/runtime-bootstrap.cjs"
-  fi
-  node -e 'for (const f of process.argv.slice(1)) { const fs=require("fs"); const p=JSON.parse(fs.readFileSync(f,"utf8")); p.main="index.js"; p.type="commonjs"; p.scripts={start:"node index.js"}; fs.writeFileSync(f, JSON.stringify(p,null,2)+"\n"); }' \
-    "$APP_ROOT/nexusgen-server/dist/package.json" \
-    "$APP_ROOT/edge-proxy/dist/package.json"
-  [[ -f "$APPS_DIR/nexusgen-server/package-lock.json" ]] && cp "$APPS_DIR/nexusgen-server/package-lock.json" "$APP_ROOT/nexusgen-server/dist/package-lock.json"
-  [[ -f "$APPS_DIR/edge-proxy/package-lock.json" ]] && cp "$APPS_DIR/edge-proxy/package-lock.json" "$APP_ROOT/edge-proxy/dist/package-lock.json"
-
-  cat > "$APP_ROOT/nexusgen-server/dist/.env.runtime" <<'EOF'
-NODE_ENV=production
-PORT=3000
-TMPDIR=/var/tmp
-TMP=/var/tmp
-TEMP=/var/tmp
-NAS_SERVICE_REGISTRY_SOCKET=/var/run/nas/service-registry.sock
-EOF
-
-  cat > "$APP_ROOT/edge-proxy/dist/.env.runtime" <<'EOF'
-NODE_ENV=production
-PORT=80
-USER_ID_HEADER=x-nas-user-id
-SERVICE_HEADER=x-nas-service
-DEVICE_ID_HEADER=x-nas-device-id
-SERVICE_PORT_HEADER=x-nas-service-port
-HOST_SPLIT_ENABLED=true
-BASE_DOMAIN=
-NAS_SERVICE_REGISTRY_SOCKET=/var/run/nas/service-registry.sock
-ROUTE_CACHE_MS=1500
-UPSTREAM_TIMEOUT_MS=60000
-NAS_EDGE_PROXY_CONFIG_D=/var/lib/nas/edge-proxy.d
-NAS_EDGE_PROXY_CONFIG_D_SCAN_MS=10000
-EOF
-
-  # Keep edge-proxy config available for dist runtime.
-  if [[ -d "$APPS_DIR/edge-proxy/config" ]]; then
-    cp -R "$APPS_DIR/edge-proxy/config" "$APP_ROOT/edge-proxy/"
-    mkdir -p "$APP_ROOT/edge-proxy/dist/config"
-    cp -R "$APPS_DIR/edge-proxy/config/." "$APP_ROOT/edge-proxy/dist/config/"
-  fi
-
-  install_node_deps_for_app "$APP_ROOT/nexusgen-server"
-  install_node_deps_for_app "$APP_ROOT/edge-proxy"
-  verify_node_app_runtime "nexusgen-server" "$APP_ROOT/nexusgen-server/dist"
-  verify_node_app_runtime "edge-proxy" "$APP_ROOT/edge-proxy/dist"
+      pnpm install --prod --frozen-lockfile --prefer-offline --registry "$NPM_REGISTRY"
+      if node -e "require.resolve('better-sqlite3')" >/dev/null 2>&1; then
+        pnpm rebuild better-sqlite3
+        node -e "require('better-sqlite3'); console.log('[install] better-sqlite3 native binding ok')"
+      fi
+    )
+  done
 }
 
 deploy_nexusgen_client_web() {
-  # Deploy static web client assets (if shipped) to nginx default docroot.
-  # Bundle layout: apps/nexusgen-client/dist-local/*
   local src="$APPS_DIR/nexusgen-client/dist-local"
-  local dst="${WEB_ROOT:-/var/www/html}"
-
   if [[ ! -d "$src" ]]; then
-    warn "nexusgen client web assets not found in bundle, skip: $src"
-    return 0
+    echo "[install][error] nexusgen client web assets missing: $src" >&2
+    exit 1
   fi
+  log "deploying nexusgen client web assets"
+  mkdir -p /var/www/html
+  find /var/www/html -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  cp -R "$src/." /var/www/html/
+}
 
-  log "deploying nexusgen client web assets to $dst"
+install_bundled_ai_model_artifacts() {
+  local src="$APPS_DIR/ai-system/models"
+  local dst="${NAS_AI_MODEL_ROOT_HOST:-/data/tank/system/nas-ai/models}"
   mkdir -p "$dst"
-
-  # Copy new files first and keep old hashed assets briefly. Safari can keep an
-  # older app shell after an upgrade; deleting old chunks immediately can turn
-  # that shell into a blank page.
-  if command -v rsync >/dev/null 2>&1; then
-    rsync -a "$src/" "$dst/"
-  else
+  if [[ -d "$src" ]]; then
+    log "installing bundled AI model artifacts"
     cp -R "$src/." "$dst/"
   fi
-  find "$dst/assets" -type f -mtime +14 -delete 2>/dev/null || true
+}
 
-  chmod -R a+rX "$dst" 2>/dev/null || true
+install_agent_tools_system_once() {
+  local src="$APPS_DIR/agent-tools-system"
+  if [[ ! -d "$src" ]]; then
+    echo "[install][error] agent-tools-system bundle dir missing: $src" >&2
+    exit 1
+  fi
+  log "deploying agent-tools-system Docker sidecar"
+  rm -rf "$AGENT_TOOLS_APP_ROOT"
+  mkdir -p "$AGENT_TOOLS_APP_ROOT"
+  cp -R "$src/." "$AGENT_TOOLS_APP_ROOT/"
+
+  cat > "$AGENT_TOOLS_APP_ROOT/runtime.env" <<EOF
+NAS_SERVICE_REGISTRY_SOCKET=${NAS_SERVICE_REGISTRY_SOCKET:-${NAS_RUN_DIR:-/run/nas}/service-registry.sock}
+AGENT_TOOLS_SERVICE_NAME=${AGENT_TOOLS_SERVICE_NAME:-agent-tools}
+AGENT_TOOLS_SOCKET_PATH=${AGENT_TOOLS_SOCKET_PATH:-${NAS_RUN_DIR:-/run/nas}/agent-tools-system/agent.sock}
+AGENT_TOOLS_HOME=${AGENT_TOOLS_HOME:-${NAS_STATE_DIR:-/var/lib/nas}/agent-tools-system}
+NEXUSGEN_FILE_GATEWAY_BASE_URL=${NEXUSGEN_FILE_GATEWAY_BASE_URL:-http+unix://${NAS_RUN_DIR:-/run/nas}/file-gateway.sock:/api/fs}
+EOF
+
+  cat > /etc/systemd/system/nas-agent-tools-system.service <<EOF
+[Unit]
+Description=NexusGen Agent Tools System (Docker)
+After=network-online.target docker.service nas-root.service nas-file-gateway.service
+Wants=network-online.target docker.service nas-root.service nas-file-gateway.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/nas/nas.env
+WorkingDirectory=$AGENT_TOOLS_APP_ROOT
+ExecStart=/usr/bin/docker compose --env-file $AGENT_TOOLS_APP_ROOT/runtime.env -f $AGENT_TOOLS_APP_ROOT/docker-compose.yml up -d
+ExecStop=/usr/bin/docker compose --env-file $AGENT_TOOLS_APP_ROOT/runtime.env -f $AGENT_TOOLS_APP_ROOT/docker-compose.yml down
+TimeoutStartSec=120
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  ( cd "$AGENT_TOOLS_APP_ROOT" && docker build -t nexusgen/agent-tools-system:latest . )
+  systemctl daemon-reload
+  systemctl enable nas-agent-tools-system.service
+  systemctl restart nas-agent-tools-system.service
 }
 
 cleanup_legacy_docker_containers() {
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now nas-easyocr-http.service easyocr-http.service nas-easyocr.service >/dev/null 2>&1 || true
-    while IFS= read -r unit_file; do
-      local unit_name
-      unit_name="$(basename "$unit_file")"
-      systemctl disable --now "$unit_name" >/dev/null 2>&1 || true
-      rm -f "$unit_file" 2>/dev/null || true
-    done < <(grep -RIlE 'nas-easyocr-http|easyocr' /etc/systemd/system /lib/systemd/system 2>/dev/null || true)
-    rm -f /etc/systemd/system/nas-easyocr-http.service /etc/systemd/system/easyocr-http.service /etc/systemd/system/nas-easyocr.service 2>/dev/null || true
-    systemctl daemon-reload >/dev/null 2>&1 || true
-  fi
-
-  while IFS= read -r cron_file; do
-    sed -i '/nas-easyocr-http/d;/easyocr/d' "$cron_file" 2>/dev/null || true
-  done < <(find /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly /var/spool/cron -type f 2>/dev/null || true)
-
-  if ! command -v docker >/dev/null 2>&1; then
-    return 0
-  fi
-
-  # Historical one-off containers from older packages. They are no longer part
-  # of the current compose stacks and must not be restarted by install/upgrade.
-  docker update --restart=no nas-easyocr-http ai-system-llm-runtime-1 >/dev/null 2>&1 || true
-  docker rm -f nas-easyocr-http ai-system-llm-runtime-1 >/dev/null 2>&1 || true
-
-  # Also remove old compose-project containers left by previous AI runtime names.
-  docker rm -f $(docker ps -aq --filter "label=com.docker.compose.project=ai-system") >/dev/null 2>&1 || true
-
-  if docker ps -a --format '{{.Names}}' | grep -qx 'nas-easyocr-http'; then
-    warn "nas-easyocr-http was recreated during cleanup; inspect follows"
-    docker inspect nas-easyocr-http --format 'Name={{.Name}} Image={{.Config.Image}} Restart={{.HostConfig.RestartPolicy.Name}} Labels={{json .Config.Labels}}' >&2 2>/dev/null || true
-    docker update --restart=no nas-easyocr-http >/dev/null 2>&1 || true
-    docker rm -f nas-easyocr-http >/dev/null 2>&1 || true
+  command -v docker >/dev/null 2>&1 || return 0
+  local names=(
+    nas-mm-gateway
+    core-meta-module
+    context-gate-module
+    thumbnail-module
+    mm-index-module
+    text-index-module
+    memory-index-module
+    face-pipeline-module
+    face-model-service
+    animal-pipeline-module
+    animal-model-service
+    video-pipeline-module
+    doc-ocr-module
+    doc-postprocess-module
+    nas-ai-gateway
+    nas-ai-worker-cpu
+    nas-ai-worker-gpu
+    nas-ai-runtime
+    nas-ai-llm-runtime
+    nas-ai-embed-runtime
+  )
+  local existing=()
+  local name
+  for name in "${names[@]}"; do
+    if docker ps -aq --filter "name=^/${name}$" | grep -q .; then
+      existing+=( "$name" )
+    fi
+  done
+  if (( ${#existing[@]} > 0 )); then
+    docker rm -f "${existing[@]}" >/dev/null 2>&1 || true
   fi
 }
 
@@ -1430,189 +1379,14 @@ deploy_ai_module() {
   AI_INSTALL_ROOT="$AI_APP_ROOT" AI_ENABLE_DOCKER_RUNTIME="$ai_docker_runtime" "$AI_APP_ROOT/scripts/install-systemd.sh"
 }
 
-deploy_nas_index_system() {
-  log "deploying nas-index-system"
-
-  # 1. 停止旧服务
-  cleanup_nas_index_system() {
-    if command -v systemctl >/dev/null 2>&1; then
-      systemctl disable --now nas-index-system.service >/dev/null 2>&1 || true
-    fi
-  }
-  cleanup_nas_index_system
-
-  # 2. 部署文件
-  rm -rf "$INDEX_APP_ROOT"
-  mkdir -p "$INDEX_APP_ROOT"
-  cp -R "$APPS_DIR/nas-index-system/." "$INDEX_APP_ROOT/"
-  chmod +x "$INDEX_APP_ROOT/scripts/"*.sh
-
-  # 3. 创建数据目录
-  local index_data_dir="${NAS_INDEX_DATA_DIR:-/var/lib/nas/index-system}"
-  mkdir -p "$index_data_dir"
-
-  # 3.1 安装配置文件到 /etc/nas/index-system（run-prod.sh 默认读取这里）
-  local index_conf_dir="${NAS_CONFIG_DIR:-/etc/nas}/index-system"
-  mkdir -p "$index_conf_dir"
-  if [[ -d "$INDEX_APP_ROOT/config" ]]; then
-    cp -R "$INDEX_APP_ROOT/config/." "$index_conf_dir/"
-    log "installed nas-index-system config to $index_conf_dir"
-  else
-    warn "nas-index-system config dir missing under app root: $INDEX_APP_ROOT/config"
-  fi
-  # Ensure runtime.conf exists for scripts/manage.sh -> run-prod.sh path.
-  if [[ -f "$index_conf_dir/runtime.conf.example" && ! -f "$index_conf_dir/runtime.conf" ]]; then
-    cp "$index_conf_dir/runtime.conf.example" "$index_conf_dir/runtime.conf"
-    log "created default runtime.conf from runtime.conf.example"
-  fi
-
-  # 4. 为当前架构创建符号链接
-  local arch
-  arch="$(arch_to_go "$(uname -m)")"
-  local gw_src wk_src idx_src ingest_src cons_src recon_src
-  gw_src="$INDEX_APP_ROOT/bin/index-service-linux-$arch"
-  wk_src="$INDEX_APP_ROOT/bin/metadata-worker-linux-$arch"
-  idx_src="$INDEX_APP_ROOT/bin/all-workers-linux-$arch"
-  ingest_src="$INDEX_APP_ROOT/bin/http-event-producer-linux-$arch"
-  cons_src="$INDEX_APP_ROOT/bin/jetstream-event-consumer-linux-$arch"
-  recon_src="$INDEX_APP_ROOT/bin/seaweedfs-hourly-reconcile-linux-$arch"
-
-  if [[ ! -x "$gw_src" || ! -x "$wk_src" || ! -x "$idx_src" || ! -x "$ingest_src" || ! -x "$cons_src" || ! -x "$recon_src" ]]; then
-    echo "nas-index-system binaries for linux-$arch not found or not executable" >&2
-    echo "  index-service: $gw_src" >&2
-    echo "  metadata-worker: $wk_src" >&2
-    echo "  all-workers: $idx_src" >&2
-    echo "  http-event-producer: $ingest_src" >&2
-    echo "  jetstream-event-consumer: $cons_src" >&2
-    echo "  seaweedfs-hourly-reconcile: $recon_src" >&2
-    exit 1
-  fi
-
-  ln -sf "$(basename "$gw_src")" "$INDEX_APP_ROOT/bin/index-service"
-  ln -sf "$(basename "$wk_src")" "$INDEX_APP_ROOT/bin/metadata-worker"
-  ln -sf "$(basename "$idx_src")" "$INDEX_APP_ROOT/bin/all-workers"
-  ln -sf "$(basename "$ingest_src")" "$INDEX_APP_ROOT/bin/http-event-producer"
-  ln -sf "$(basename "$cons_src")" "$INDEX_APP_ROOT/bin/jetstream-event-consumer"
-  ln -sf "$(basename "$recon_src")" "$INDEX_APP_ROOT/bin/seaweedfs-hourly-reconcile"
-  chmod +x "$INDEX_APP_ROOT/bin/index-service" "$INDEX_APP_ROOT/bin/metadata-worker" "$INDEX_APP_ROOT/bin/all-workers" \
-    "$INDEX_APP_ROOT/bin/http-event-producer" "$INDEX_APP_ROOT/bin/jetstream-event-consumer" "$INDEX_APP_ROOT/bin/seaweedfs-hourly-reconcile" || true
-
-  # Link Python worker binaries when bundled (preferred release mode: no target pip install).
-  local py_content_src py_embed_src py_thumb_src has_py_worker_bins
-  has_py_worker_bins=0
-  py_content_src="$INDEX_APP_ROOT/bin/content-worker-linux-$arch"
-  py_embed_src="$INDEX_APP_ROOT/bin/embedding-worker-linux-$arch"
-  py_thumb_src="$INDEX_APP_ROOT/bin/thumbnail-worker-linux-$arch"
-  if [[ -x "$py_content_src" && -x "$py_embed_src" && -x "$py_thumb_src" ]]; then
-    ln -sf "$(basename "$py_content_src")" "$INDEX_APP_ROOT/bin/content-worker"
-    ln -sf "$(basename "$py_embed_src")" "$INDEX_APP_ROOT/bin/embedding-worker"
-    ln -sf "$(basename "$py_thumb_src")" "$INDEX_APP_ROOT/bin/thumbnail-worker"
-    chmod +x "$INDEX_APP_ROOT/bin/content-worker" "$INDEX_APP_ROOT/bin/embedding-worker" "$INDEX_APP_ROOT/bin/thumbnail-worker" || true
-    has_py_worker_bins=1
-    log "nas-index-system Python worker binaries linked for linux-$arch"
-  fi
-
-  # 6. 设置系统环境变量（如果尚未设置）
-  if [[ ! -f /etc/nas/nas.env ]] || ! grep -q "^NAS_INDEX_DB_PATH=" /etc/nas/nas.env; then
-    mkdir -p /etc/nas
-    cat >> /etc/nas/nas.env <<'EOF'
-
-# nas-index-system configuration
-NAS_INDEX_DB_PATH=/var/lib/nas/index-system/index.db
-NAS_INDEX_DATA_DIR=/var/lib/nas/index-system
-EOF
-  fi
-  # Ensure nas-index-system can resolve config from nas_all_in_one config center.
-  if ! grep -q "^NAS_CONFIG_SOCKET=" /etc/nas/nas.env 2>/dev/null; then
-    echo "NAS_CONFIG_SOCKET=/run/nas/nas-config.sock" >> /etc/nas/nas.env
-  fi
-  if ! grep -q "^NAS_INDEX_CONFIG_MODULE=" /etc/nas/nas.env 2>/dev/null; then
-    echo "NAS_INDEX_CONFIG_MODULE=nas_index_system" >> /etc/nas/nas.env
-  fi
-  if ! grep -q "^NAS_NATS_LISTEN_ADDR=" /etc/nas/nas.env 2>/dev/null; then
-    echo "NAS_NATS_LISTEN_ADDR=127.0.0.1:4222" >> /etc/nas/nas.env
-  fi
-  if ! grep -q "^NAS_NATS_MONITOR_ADDR=" /etc/nas/nas.env 2>/dev/null; then
-    echo "NAS_NATS_MONITOR_ADDR=127.0.0.1:8222" >> /etc/nas/nas.env
-  fi
-  if ! grep -q "^NAS_QDRANT_URL=" /etc/nas/nas.env 2>/dev/null; then
-    echo "NAS_QDRANT_URL=http://127.0.0.1:6333" >> /etc/nas/nas.env
-  fi
-  if ! grep -q "^NAS_QDRANT_HTTP_ADDR=" /etc/nas/nas.env 2>/dev/null; then
-    echo "NAS_QDRANT_HTTP_ADDR=127.0.0.1:6333" >> /etc/nas/nas.env
-  fi
-
-  # 7. 安装 systemd 服务
-  if [[ -d "$INDEX_APP_ROOT/deploy/systemd" ]]; then
-    # Install nas-index related units. Legacy nas-index-ocr.service is skipped
-    # by default because document OCR is provided by nas-mm-docker/doc-ocr-module.
-    shopt -s nullglob
-    local idx_units=( "$INDEX_APP_ROOT/deploy/systemd/"*.service )
-    shopt -u nullglob
-    if (( ${#idx_units[@]} == 0 )); then
-      warn "nas-index-system systemd dir exists but no .service files: $INDEX_APP_ROOT/deploy/systemd"
-    else
-      local idx_units_to_install=()
-      for unit_path in "${idx_units[@]}"; do
-        unit_name="$(basename "$unit_path")"
-        if [[ "$unit_name" == "nas-index-ocr.service" && ! "${NAS_INDEX_ENABLE_LEGACY_OCR:-0}" =~ ^(1|true|yes|on|True|TRUE)$ ]]; then
-          systemctl disable --now nas-index-ocr.service >/dev/null 2>&1 || true
-          rm -f /etc/systemd/system/nas-index-ocr.service 2>/dev/null || true
-          log "skip legacy nas-index-ocr.service; doc OCR is provided by nas-mm-docker/doc-ocr-module"
-          continue
-        fi
-        idx_units_to_install+=( "$unit_path" )
-      done
-      if (( ${#idx_units_to_install[@]} > 0 )); then
-        cp -f "${idx_units_to_install[@]}" /etc/systemd/system/
-      fi
-      for unit_path in "${idx_units[@]}"; do
-        unit_name="$(basename "$unit_path")"
-        if [[ "$unit_name" == "nas-index-ocr.service" && ! "${NAS_INDEX_ENABLE_LEGACY_OCR:-0}" =~ ^(1|true|yes|on|True|TRUE)$ ]]; then
-          continue
-        fi
-        wrap_systemd_execstart_for_error_logs "/etc/systemd/system/$unit_name" "${unit_name%.service}"
-      done
-      systemctl daemon-reload
-      if [[ -f /etc/systemd/system/nas-index-system.service ]]; then
-        systemctl enable nas-index-system.service || true
-        log "nas-index-system systemd service installed and enabled"
-      else
-        warn "nas-index-system.service missing after copy"
-      fi
-    fi
-  else
-    warn "nas-index-system systemd dir not found: $INDEX_APP_ROOT/deploy/systemd"
-  fi
-
-  # 8. 安装 Python 依赖（venv）仅用于非二进制兜底模式。
-  # Default behavior for release bundles: skip pip installs when worker bins exist.
-  local install_py_fallback
-  install_py_fallback="${NAS_INDEX_INSTALL_PY_FALLBACK:-auto}" # auto|0|1
-  if [[ "${install_py_fallback}" == "1" || ( "${install_py_fallback}" == "auto" && "${has_py_worker_bins}" != "1" ) ]]; then
-    install_python_deps_for_nas_index_system
-    install_mm_detector_deps_for_nas_index_system
-  else
-    log "skip nas-index-system Python dependency install (worker binary mode)"
-  fi
-
-  # 9. Re-install wrapper after app files are in place.
-  # install_nas_index_system_wrapper() is also called earlier in main(), but on
-  # first install the target manage.sh does not exist yet, so wrapper creation
-  # can be skipped. Ensure /usr/local/bin/nas-index-system is always present.
-  install_nas_index_system_wrapper
-
-  log "nas-index-system deployed successfully"
-}
-
 deploy_nas_mm_docker_stack() {
   local src="$APPS_DIR/nas-mm-docker"
-  if [[ ! -d "$src" ]]; then
-    warn "nas-mm-docker bundle dir not found, skip mm docker stack deploy"
-    return 0
-  fi
   log "deploying nas-mm-docker stack"
   cleanup_legacy_docker_containers
+  if [[ ! -d "$src" ]]; then
+    echo "[install][error] nas-mm-docker bundle dir not found: $src" >&2
+    exit 1
+  fi
   rm -rf "$MM_DOCKER_APP_ROOT"
   mkdir -p "$MM_DOCKER_APP_ROOT"
   cp -R "$src/." "$MM_DOCKER_APP_ROOT/"
@@ -1620,7 +1394,7 @@ deploy_nas_mm_docker_stack() {
   if [[ -x "$MM_DOCKER_APP_ROOT/install-mm-docker.sh" ]]; then
     local default_mm_rebuild="0"
     local default_mm_rebuild_mode="keep"
-    local default_mm_rebuild_services="nas-mm-gateway core-meta-module context-gate-module face-pipeline-module animal-pipeline-module video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module doc-postprocess-module"
+    local default_mm_rebuild_services="nas-mm-gateway core-meta-module context-gate-module face-pipeline-module face-model-service animal-pipeline-module animal-model-service video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module doc-ocr-module doc-postprocess-module"
     local default_mm_install_rebuild_mode="selected"
     local default_mm_install_rebuild_services="$default_mm_rebuild_services"
     MM_DOCKER_AUTO_BUILD_MISSING_MODEL_SERVICES="${MM_DOCKER_AUTO_BUILD_MISSING_MODEL_SERVICES:-0}" \
@@ -1630,86 +1404,55 @@ deploy_nas_mm_docker_stack() {
     MM_DOCKER_REBUILD_IMAGES="${MM_DOCKER_REBUILD_IMAGES:-$default_mm_rebuild}" \
     MM_DOCKER_REBUILD_MODE="${MM_DOCKER_REBUILD_MODE:-$default_mm_rebuild_mode}" \
     MM_DOCKER_REBUILD_SERVICES="${MM_DOCKER_REBUILD_SERVICES:-$default_mm_rebuild_services}" \
-    "$MM_DOCKER_APP_ROOT/install-mm-docker.sh" "$MM_DOCKER_APP_ROOT"
+    "$MM_DOCKER_APP_ROOT/install-mm-docker.sh" --stack-root "$MM_DOCKER_APP_ROOT"
   else
-    warn "install-mm-docker.sh missing under $MM_DOCKER_APP_ROOT"
+    echo "[install][error] install-mm-docker.sh missing under $MM_DOCKER_APP_ROOT" >&2
+    exit 1
   fi
 }
 
+deploy_index_runtime() {
+  log "deploying Dockerized index runtime (nas-mm-docker)"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now nas-index-system.service >/dev/null 2>&1 || true
+  fi
+  deploy_nas_mm_docker_stack
+}
+
 verify_nas_mm_docker_stack() {
-  if ! command -v docker >/dev/null 2>&1; then
-    warn "docker not found; skip nas-mm-docker verification"
-    return 0
-  fi
+  local unit="nas-mm-docker.service"
+  local container="thumbnail-module"
+  local sock="/run/nas/mm/thumbnail.sock"
 
-  local i verify_out
-  for i in $(seq 1 30); do
-    if docker ps --format '{{.Names}}' | grep -qx 'thumbnail-module'; then
-      break
-    fi
-    sleep 2
-  done
-  if ! docker ps --format '{{.Names}}' | grep -qx 'thumbnail-module'; then
-    echo "thumbnail-module container is not running after install" >&2
-    echo "check: docker ps -a --filter name=thumbnail-module && docker logs --tail 200 thumbnail-module" >&2
+  if ! systemctl is-active --quiet "$unit"; then
+    echo "$unit is not active after install" >&2
+    echo "check: systemctl status $unit --no-pager && journalctl -u $unit -n 200 --no-pager" >&2
     return 1
   fi
-
-  run_thumbnail_verify() {
-    docker exec thumbnail-module sh -lc '
-    command -v ffmpeg >/dev/null
-    strings /opt/thumbnail-module/thumbnail-module | grep -Eq "decode video frame|owner_user_id is required for video"
-    '
-  }
-
-  if verify_out="$(run_thumbnail_verify 2>&1)"; then
-    log "verified thumbnail-module supports video thumbnails"
-    return 0
-  fi
-
-  if grep -Eq 'OCI runtime exec failed|broken pipe|unable to start container process' <<<"$verify_out"; then
-    warn "thumbnail-module docker exec failed, retrying once after container restart"
-    echo "$verify_out" >&2
-    docker restart thumbnail-module >/dev/null 2>&1 || true
-    sleep 3
-    if verify_out="$(run_thumbnail_verify 2>&1)"; then
-      log "verified thumbnail-module supports video thumbnails"
-      return 0
-    fi
-    echo "thumbnail-module verification failed: docker exec is failing on this host" >&2
-    echo "$verify_out" >&2
-    echo "check: systemctl status docker --no-pager && docker logs --tail 200 thumbnail-module" >&2
+  if ! docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null | grep -q '^true$'; then
+    echo "docker container $container is not running after install" >&2
+    echo "check: docker ps -a && journalctl -u nas-mm-docker -n 200 --no-pager" >&2
     return 1
   fi
-
-  warn "thumbnail-module image lacks ffmpeg or video thumbnail code; rebuilding thumbnail-module once"
-  echo "$verify_out" >&2
-  if [[ -f "$MM_DOCKER_APP_ROOT/docker-compose.yml" ]]; then
-    local compose_cmd
-    if docker compose version >/dev/null 2>&1; then
-      compose_cmd="docker compose"
-    elif command -v docker-compose >/dev/null 2>&1; then
-      compose_cmd="docker-compose"
-    else
-      compose_cmd=""
-    fi
-    (
-      cd "$MM_DOCKER_APP_ROOT"
-      [[ -n "$compose_cmd" ]] || exit 1
-      $compose_cmd -f docker-compose.yml build thumbnail-module
-      $compose_cmd -f docker-compose.yml up -d --no-deps --force-recreate thumbnail-module
-    ) || true
-    sleep 3
-    if verify_out="$(run_thumbnail_verify 2>&1)"; then
-      log "verified thumbnail-module supports video thumbnails"
-      return 0
-    fi
+  if [[ ! -S "$sock" ]]; then
+    echo "$sock is not present after install" >&2
+    echo "check: docker logs $container && journalctl -u $unit -n 200 --no-pager" >&2
+    return 1
   fi
-
-  echo "thumbnail-module verification failed: container lacks ffmpeg or video thumbnail code" >&2
-  echo "$verify_out" >&2
-  echo "check: docker logs --tail 200 thumbnail-module" >&2
-  return 1
+  if command -v curl >/dev/null 2>&1; then
+    local i
+    for i in $(seq 1 30); do
+      if curl --max-time 3 --silent --fail --unix-socket "$sock" http://localhost/health >/dev/null 2>&1; then
+        log "verified nas-mm Docker UDS service"
+        return 0
+      fi
+      sleep 1
+    done
+    echo "thumbnail-module UDS health check failed: $sock" >&2
+    echo "check: docker logs $container && journalctl -u $unit -n 200 --no-pager" >&2
+    return 1
+  fi
+  log "verified nas-mm Docker UDS service"
 }
 
 deploy_file_gateway_module() {
@@ -1775,6 +1518,184 @@ deploy_playback_control_module() {
 }
 
 install_systemd_services() {
+  local infra_root="$APP_ROOT/nas-infra"
+  local infra_build_root="$infra_root/build"
+  local infra_bin_root="$infra_root/bin"
+  local infra_nats_image="${NAS_INFRA_NATS_IMAGE:-nas-infra-nats:local}"
+  local infra_qdrant_image="${NAS_INFRA_QDRANT_IMAGE:-nas-infra-qdrant:local}"
+  local infra_base_image="${NAS_INFRA_BASE_IMAGE:-${MM_DOCKER_DEBIAN_IMAGE:-debian:bookworm-slim}}"
+  local infra_debian_mirror="${NAS_INFRA_DEBIAN_MIRROR:-${DEBIAN_APT_MIRROR:-}}"
+  local infra_debian_security_mirror="${NAS_INFRA_DEBIAN_SECURITY_MIRROR:-${DEBIAN_SECURITY_MIRROR:-}}"
+  infra_debian_mirror="${infra_debian_mirror/#https:\/\//http://}"
+  infra_debian_security_mirror="${infra_debian_security_mirror/#https:\/\//http://}"
+  mkdir -p "$infra_root" "$infra_bin_root" "$infra_build_root/nats" "$infra_build_root/qdrant"
+
+  if [[ -f "$BUNDLE_ROOT/scripts/disable-host-nats-qdrant-autostart.sh" ]]; then
+    install -m 0755 "$BUNDLE_ROOT/scripts/disable-host-nats-qdrant-autostart.sh" /usr/local/sbin/nas-disable-host-infra-autostart
+    /usr/local/sbin/nas-disable-host-infra-autostart || true
+  else
+    systemctl disable --now nats.service qdrant.service >/dev/null 2>&1 || true
+  fi
+
+  install_infra_binary_from_tar() {
+    local name="$1"
+    local tarball="$2"
+    local binary_name="$3"
+    local dst="$4"
+    local tmp found
+    if [[ ! -f "$tarball" ]]; then
+      warn "missing ${name} runtime archive: $tarball"
+      return 1
+    fi
+    tmp="$(mktemp -d)"
+    tar -xzf "$tarball" -C "$tmp"
+    found="$(find "$tmp" -type f -name "$binary_name" | head -n 1 || true)"
+    if [[ -z "$found" ]]; then
+      rm -rf "$tmp"
+      warn "missing ${binary_name} inside ${tarball}"
+      return 1
+    fi
+    install -m 0755 "$found" "$dst"
+    rm -rf "$tmp"
+  }
+
+  install_infra_binary_from_tar "NATS" "$DOWNLOADS_DIR/nats.tar.gz" "nats-server" "$infra_bin_root/nats-server"
+  install_infra_binary_from_tar "Qdrant" "$DOWNLOADS_DIR/qdrant.tar.gz" "qdrant" "$infra_bin_root/qdrant"
+
+  cp -f "$infra_bin_root/nats-server" "$infra_build_root/nats/nats-server"
+  cp -f "$infra_bin_root/qdrant" "$infra_build_root/qdrant/qdrant"
+  chmod 0755 "$infra_build_root/nats/nats-server" "$infra_build_root/qdrant/qdrant"
+
+  cat > "$infra_build_root/nats/Dockerfile" <<'EOF'
+ARG BASE_IMAGE=debian:bookworm-slim
+FROM ${BASE_IMAGE}
+COPY nats-server /usr/local/bin/nats-server
+RUN chmod +x /usr/local/bin/nats-server && mkdir -p /data
+ENTRYPOINT ["/usr/local/bin/nats-server"]
+EOF
+
+  cat > "$infra_build_root/qdrant/Dockerfile" <<'EOF'
+ARG BASE_IMAGE=debian:bookworm-slim
+FROM ${BASE_IMAGE}
+ARG DEBIAN_APT_MIRROR=
+ARG DEBIAN_SECURITY_MIRROR=
+RUN if [ -n "$DEBIAN_APT_MIRROR" ]; then \
+      if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|http://deb.debian.org/debian|$DEBIAN_APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+      fi; \
+      if [ -f /etc/apt/sources.list ]; then \
+        sed -i "s|http://deb.debian.org/debian|$DEBIAN_APT_MIRROR|g" /etc/apt/sources.list; \
+      fi; \
+    fi \
+    && if [ -n "$DEBIAN_SECURITY_MIRROR" ]; then \
+      if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|http://security.debian.org/debian-security|$DEBIAN_SECURITY_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+      fi; \
+      if [ -f /etc/apt/sources.list ]; then \
+        sed -i "s|http://security.debian.org/debian-security|$DEBIAN_SECURITY_MIRROR|g" /etc/apt/sources.list; \
+      fi; \
+    fi \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends bash ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY qdrant /usr/local/bin/qdrant
+RUN chmod +x /usr/local/bin/qdrant && mkdir -p /qdrant/storage
+ENTRYPOINT ["/usr/local/bin/qdrant"]
+EOF
+
+  cat > /usr/local/sbin/nas-build-infra-images <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+infra_root="${infra_root}"
+infra_build_root="\${infra_root}/build"
+infra_nats_image="${infra_nats_image}"
+infra_qdrant_image="${infra_qdrant_image}"
+infra_base_image="${infra_base_image}"
+infra_debian_mirror="${infra_debian_mirror}"
+infra_debian_security_mirror="${infra_debian_security_mirror}"
+rebuild="\${NAS_INFRA_REBUILD_IMAGES:-0}"
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "docker is required for NAS infra images" >&2
+  exit 1
+fi
+
+build_if_missing() {
+  local image="\$1"
+  local context="\$2"
+  shift 2
+  if [[ "\$rebuild" != "1" ]] && docker image inspect "\$image" >/dev/null 2>&1; then
+    echo "[nas-infra] docker image exists, skip build: \$image"
+    return 0
+  fi
+  echo "[nas-infra] building docker image: \$image"
+  DOCKER_BUILDKIT="\${DOCKER_BUILDKIT:-1}" BUILDX_NO_DEFAULT_ATTESTATIONS="\${BUILDX_NO_DEFAULT_ATTESTATIONS:-1}" docker build "\$@" -t "\$image" "\$context"
+}
+
+failures=0
+build_if_missing "\$infra_nats_image" "\$infra_build_root/nats" \
+  --build-arg "BASE_IMAGE=\$infra_base_image" &
+pid_nats=\$!
+build_if_missing "\$infra_qdrant_image" "\$infra_build_root/qdrant" \
+  --build-arg "BASE_IMAGE=\$infra_base_image" \
+  --build-arg "DEBIAN_APT_MIRROR=\$infra_debian_mirror" \
+  --build-arg "DEBIAN_SECURITY_MIRROR=\$infra_debian_security_mirror" &
+pid_qdrant=\$!
+
+wait "\$pid_nats" || failures=\$((failures + 1))
+wait "\$pid_qdrant" || failures=\$((failures + 1))
+if (( failures > 0 )); then
+  echo "[nas-infra] image build failed: failures=\$failures" >&2
+  exit 1
+fi
+EOF
+  chmod +x /usr/local/sbin/nas-build-infra-images
+  /usr/local/sbin/nas-build-infra-images
+
+  cat > "$infra_root/docker-compose.yml" <<'EOF'
+services:
+  nats:
+    image: __NAS_INFRA_NATS_IMAGE__
+    pull_policy: never
+    container_name: nas-nats
+    restart: unless-stopped
+    command: ["-js", "-sd", "/data", "-a", "0.0.0.0", "-p", "4222", "-m", "8222"]
+    # Host-side services such as nas-ai-gateway still use local NATS.
+    # Bind only to loopback so NATS is not exposed on the LAN.
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - /var/lib/nats:/data
+    networks:
+      - nas-internal
+
+  qdrant:
+    image: __NAS_INFRA_QDRANT_IMAGE__
+    pull_policy: never
+    container_name: nas-qdrant
+    restart: unless-stopped
+    environment:
+      QDRANT__STORAGE__STORAGE_PATH: /qdrant/storage
+      QDRANT__SERVICE__HOST: 0.0.0.0
+      QDRANT__SERVICE__HTTP_PORT: "6333"
+    volumes:
+      - /var/lib/nas/qdrant:/qdrant/storage
+      - /etc/nas:/etc/nas:ro
+      - /usr/local/sbin/nas-optimize-qdrant-indexes:/usr/local/sbin/nas-optimize-qdrant-indexes:ro
+    networks:
+      - nas-internal
+
+networks:
+  nas-internal:
+    name: nas-internal
+EOF
+  sed -i \
+    -e "s|__NAS_INFRA_NATS_IMAGE__|${infra_nats_image}|g" \
+    -e "s|__NAS_INFRA_QDRANT_IMAGE__|${infra_qdrant_image}|g" \
+    "$infra_root/docker-compose.yml"
+
   cat > /usr/local/sbin/nas-start-nats <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1802,7 +1723,12 @@ if [[ -z "$mport" || "$mport" == "$mon" ]]; then
 fi
 
 mkdir -p /var/lib/nats
-exec /usr/local/bin/nats-server -js -sd /var/lib/nats -a "$host" -p "$port" -m "$mport"
+if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  echo "docker compose is required for global NATS runtime" >&2
+  exit 1
+fi
+/usr/local/sbin/nas-build-infra-images
+exec docker compose -f /opt/nas-stack/apps/nas-infra/docker-compose.yml up -d nats
 EOF
   chmod +x /usr/local/sbin/nas-start-nats
 
@@ -1826,7 +1752,12 @@ export QDRANT__SERVICE__HOST="$host"
 export QDRANT__SERVICE__HTTP_PORT="$port"
 
 mkdir -p "$QDRANT__STORAGE__STORAGE_PATH"
-exec /usr/local/bin/qdrant
+if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  echo "docker compose is required for global Qdrant runtime" >&2
+  exit 1
+fi
+/usr/local/sbin/nas-build-infra-images
+exec docker compose -f /opt/nas-stack/apps/nas-infra/docker-compose.yml up -d qdrant
 EOF
   chmod +x /usr/local/sbin/nas-start-qdrant
 
@@ -1838,10 +1769,12 @@ After=network.target
 [Service]
 Type=simple
 EnvironmentFile=-/etc/nas/nas.env
-ExecStartPre=/bin/bash -lc 'mkdir -p "${NAS_CONFIG_DIR:-/etc/nas}" "${NAS_SECRETS_DIR:-/var/lib/nas/secrets}" "${NAS_STATE_DIR:-/var/lib/nas}" "${NAS_LOG_DIR:-/var/log/nas}" "${NAS_RUN_DIR:-/run/nas}" "${NAS_IDENTITY_ROOT:-/var/lib/nas/identity}" "${NAS_INIT_ROOT:-/var/lib/nas-init}"'
+ExecStartPre=/bin/bash -lc 'mkdir -p "${NAS_CONFIG_DIR:-/etc/nas}" "${NAS_SECRETS_DIR:-/secret}" "${NAS_STATE_DIR:-/var/lib/nas}" "${NAS_LOG_DIR:-/var/log/nas}" "${NAS_RUN_DIR:-/run/nas}" "${NAS_IDENTITY_ROOT:-/var/lib/nas/identity}" "${NAS_INIT_ROOT:-/var/lib/nas-init}"'
 ExecStart=/usr/local/bin/nas-root
 Restart=always
 RestartSec=3
+TimeoutStartSec=45
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
@@ -1862,24 +1795,27 @@ ExecStart=/usr/local/bin/nas-user
 Restart=always
 RestartSec=3
 TimeoutStartSec=75
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
-  cat > /etc/systemd/system/nats.service <<'EOF'
+  cat > /etc/systemd/system/nas-infra-nats.service <<'EOF'
 [Unit]
-Description=NATS Server
-After=network.target
+Description=NAS Infra NATS Server (Docker)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
 
 [Service]
-Type=simple
+Type=oneshot
+RemainAfterExit=yes
 EnvironmentFile=-/etc/nas/nas.env
 ExecStart=/usr/local/sbin/nas-start-nats
+ExecStop=/usr/bin/docker compose -f /opt/nas-stack/apps/nas-infra/docker-compose.yml stop nats
 StandardOutput=journal
 StandardError=journal
-Restart=always
-RestartSec=3
+TimeoutStartSec=0
 
 [Install]
 WantedBy=multi-user.target
@@ -1889,20 +1825,22 @@ EOF
   # create dirs on rootfs and block later mount. Use scripts/init-tank-zfs-layout.sh after /tank is ready.
   mkdir -p /var/lib/nats /var/lib/nas/qdrant /var/lib/seaweedfs /etc/frp
 
-  cat > /etc/systemd/system/qdrant.service <<'EOF'
+  cat > /etc/systemd/system/nas-infra-qdrant.service <<'EOF'
 [Unit]
-Description=Qdrant Vector DB
-After=network.target
+Description=NAS Infra Qdrant Vector DB (Docker)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
 
 [Service]
-Type=simple
+Type=oneshot
+RemainAfterExit=yes
 EnvironmentFile=-/etc/nas/nas.env
 Environment=QDRANT__STORAGE__STORAGE_PATH=/var/lib/nas/qdrant
 ExecStart=/usr/local/sbin/nas-start-qdrant
+ExecStop=/usr/bin/docker compose -f /opt/nas-stack/apps/nas-infra/docker-compose.yml stop qdrant
 StandardOutput=journal
 StandardError=journal
-Restart=always
-RestartSec=3
+TimeoutStartSec=0
 
 [Install]
 WantedBy=multi-user.target
@@ -1930,8 +1868,8 @@ EOF
   cat > /etc/systemd/system/nas-stack.target <<'EOF'
 [Unit]
 Description=NAS Full Application Stack
-Wants=nas-root.service nas-user.service nats.service qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
-After=nas-root.service nas-user.service nats.service qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
+Wants=nas-root.service nas-user.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
+After=nas-root.service nas-user.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
 AllowIsolate=yes
 
 [Install]
@@ -1951,8 +1889,8 @@ action="${1:-status}"
 services=(
   nas-root.service
   nas-user.service
-  nats.service
-  qdrant.service
+  nas-infra-nats.service
+  nas-infra-qdrant.service
   nas-mm-docker.service
 )
 
@@ -1973,8 +1911,7 @@ EOF
   systemctl enable avahi-daemon
   systemctl enable nas-stack.target
 
-  [[ -x /usr/local/bin/nats-server ]] && systemctl enable nats.service || true
-  [[ -x /usr/local/bin/qdrant ]] && systemctl enable qdrant.service || true
+  systemctl enable nas-infra-nats.service nas-infra-qdrant.service || true
   [[ -x /usr/local/bin/frpc ]] && systemctl enable frpc.service || true
 
   [[ -f /etc/systemd/system/nas-mm-docker.service ]] && systemctl enable nas-mm-docker.service || true
@@ -2019,7 +1956,7 @@ install_safe_shutdown_guard() {
 Description=NAS Safe Shutdown Guard
 Documentation=man:systemd.special(7)
 DefaultDependencies=no
-After=nas-file-gateway.service nas-playback-control.service nas-user.service nas-mm-docker.service nas-index-system.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service qdrant.service nats.service nas-root.service docker.service
+After=nas-file-gateway.service nas-playback-control.service nas-user.service nas-mm-docker.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service nas-infra-qdrant.service nas-infra-nats.service nas-root.service docker.service
 Before=shutdown.target reboot.target halt.target kexec.target
 Conflicts=shutdown.target reboot.target halt.target kexec.target
 
@@ -2035,17 +1972,24 @@ TimeoutStopSec=600
 WantedBy=multi-user.target
 EOF
 
+  install -d -m 0755 /etc/systemd/system/nas-safe-shutdown.service.d
+  cat > /etc/systemd/system/nas-safe-shutdown.service.d/10-fast-stop.conf <<'EOF'
+[Service]
+Environment=NAS_SHUTDOWN_UNIT_TIMEOUT_S=15
+TimeoutStopSec=90
+EOF
+
   systemctl daemon-reload
   systemctl enable nas-safe-shutdown.service
 }
 
 start_services() {
-  if install_uses_ai_docker_runtime; then
+  if install_uses_ai_docker_runtime || [[ -f /etc/systemd/system/nas-mm-docker.service ]]; then
     systemctl enable docker.service 2>/dev/null || true
     systemctl enable docker.socket 2>/dev/null || true
     systemctl enable containerd.service 2>/dev/null || true
-    systemctl restart containerd.service >/dev/null 2>&1 || true
-    systemctl restart docker || true
+    systemctl start containerd.service >/dev/null 2>&1 || true
+    systemctl start docker || true
     local i
     for i in $(seq 1 120); do
       docker info >/dev/null 2>&1 && break
@@ -2056,8 +2000,15 @@ start_services() {
     fi
   fi
   systemctl restart avahi-daemon || true
-  systemctl restart nas-stack.target || true
-  systemctl restart nas-mm-docker.service
+  systemctl start nas-infra-nats.service nas-infra-qdrant.service || true
+  systemctl start nas-agent-tools-system.service || true
+  systemctl start nas-file-gateway.service nas-playback-control.service || true
+  if install_uses_ai_docker_runtime; then
+    systemctl start nas-ai-runtime.service || true
+  fi
+  systemctl start nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service || true
+  systemctl start nas-mm-docker.service
+  systemctl start nas-stack.target || true
 }
 
 optimize_qdrant_after_install() {
@@ -2065,6 +2016,21 @@ optimize_qdrant_after_install() {
     return 0
   fi
   log "optimizing Qdrant collections after install"
+  if command -v docker >/dev/null 2>&1 \
+    && docker inspect -f '{{.State.Running}}' nas-qdrant 2>/dev/null | grep -qx true; then
+    docker exec \
+      -e QDRANT_URL=http://127.0.0.1:6333 \
+      -e QDRANT_INDEX_WAIT_SECONDS="${QDRANT_INDEX_WAIT_SECONDS:-120}" \
+      -e QDRANT_COLLECTION_WAIT_SECONDS="${QDRANT_COLLECTION_WAIT_SECONDS:-180}" \
+      -e QDRANT_COLLECTION_PREFIX="${QDRANT_COLLECTION_PREFIX:-mmidx}" \
+      -e QDRANT_ENABLE_SQ8="${QDRANT_ENABLE_SQ8:-1}" \
+      -e QDRANT_SQ8_QUANTILE="${QDRANT_SQ8_QUANTILE:-0.99}" \
+      -e QDRANT_SQ8_ALWAYS_RAM="${QDRANT_SQ8_ALWAYS_RAM:-true}" \
+      nas-qdrant /usr/local/sbin/nas-optimize-qdrant-indexes \
+      || warn "Qdrant optimization failed inside Docker (non-fatal)"
+    return 0
+  fi
+
   QDRANT_INDEX_WAIT_SECONDS="${QDRANT_INDEX_WAIT_SECONDS:-120}" \
   QDRANT_COLLECTION_WAIT_SECONDS="${QDRANT_COLLECTION_WAIT_SECONDS:-180}" \
     /usr/local/sbin/nas-optimize-qdrant-indexes || warn "Qdrant optimization failed (non-fatal)"
@@ -2075,16 +2041,29 @@ restart_core_services_strict() {
   # other root agents reload the new code. Avoid silently swallowing failures here.
   log "restarting core services (nas-root, nas-user)"
   systemctl daemon-reload
-  systemctl restart nas-root.service
-  systemctl restart nas-user.service
+  restart_unit_with_diagnostics() {
+    local unit="$1"
+    log "restarting $unit"
+    if systemctl restart "$unit"; then
+      log "$unit restarted"
+      return 0
+    fi
+    local rc=$?
+    warn "$unit restart failed (rc=$rc)"
+    systemctl status "$unit" --no-pager -l || true
+    journalctl -u "$unit" -n 120 --no-pager || true
+    return "$rc"
+  }
+  restart_unit_with_diagnostics nas-root.service
+  restart_unit_with_diagnostics nas-user.service
 }
 
 start_pm2_node_apps_best_effort() {
   # Node apps (edge-proxy / nexusgen-server) must be controlled by pm2 only.
   # Avoid systemd unit "fallback" to prevent port conflicts and restart loops.
   if ! command -v pm2 >/dev/null 2>&1; then
-    warn "pm2 not found on target; skip starting edge-proxy/nas-backend via pm2"
-    return 0
+    warn "pm2 not found on target; cannot start edge-proxy/nas-backend"
+    return 1
   fi
 
   # IMPORTANT: do NOT let runtime Node processes inherit installer TMPDIR.
@@ -2096,31 +2075,67 @@ start_pm2_node_apps_best_effort() {
   export TMP="/var/tmp"
   export TEMP="/var/tmp"
   export NODE_OPTIONS="--trace-uncaught --trace-warnings --enable-source-maps ${NODE_OPTIONS:-}"
+  if [[ -f /etc/nas/nas.env ]]; then
+    set -a
+    # shellcheck source=/dev/null
+    . /etc/nas/nas.env
+    set +a
+  fi
 
   local edgePm2Config="$APP_ROOT/edge-proxy/dist/pm2.config.cjs"
   local serverPm2Config="$APP_ROOT/nexusgen-server/dist/pm2.config.cjs"
   local edgeAppName="nexusgen-edge-proxy"
   local serverAppName="nas-backend"
 
-  # Remove stale pm2 entries that may still point to deleted paths from previous upgrades.
+  if [[ ! -f "$edgePm2Config" ]]; then
+    warn "missing pm2 config: $edgePm2Config"
+    return 1
+  fi
+  if [[ ! -f "$serverPm2Config" ]]; then
+    warn "missing pm2 config: $serverPm2Config"
+    return 1
+  fi
+
+  # Remove legacy names that may still point to deleted paths from older packages.
+  # Keep current app names and use startOrReload so an interrupted later phase does
+  # not leave PM2 empty.
   pm2 delete nexusgen >/dev/null 2>&1 || true
   pm2 delete nexusgen-server >/dev/null 2>&1 || true
-  pm2 delete "$edgeAppName" >/dev/null 2>&1 || true
-  pm2 delete "$serverAppName" >/dev/null 2>&1 || true
 
-  if [[ -f "$edgePm2Config" ]]; then
-    pm2 start "$edgePm2Config" --env production --update-env >/dev/null 2>&1 || warn "pm2 start failed: $edgePm2Config"
-  else
-    warn "missing pm2 config: $edgePm2Config"
-  fi
+  pm2 startOrReload "$edgePm2Config" --env production --update-env \
+    || pm2 start "$edgePm2Config" --env production --update-env \
+    || warn "pm2 start/reload failed: $edgePm2Config"
+  pm2 startOrReload "$serverPm2Config" --env production --update-env \
+    || pm2 start "$serverPm2Config" --env production --update-env \
+    || warn "pm2 start/reload failed: $serverPm2Config"
 
-  if [[ -f "$serverPm2Config" ]]; then
-    pm2 start "$serverPm2Config" --env production --update-env >/dev/null 2>&1 || warn "pm2 start failed: $serverPm2Config"
-  else
-    warn "missing pm2 config: $serverPm2Config"
-  fi
+  local i
+  for i in $(seq 1 30); do
+    if pm2 jlist | node -e '
+const fs = require("fs");
+const apps = JSON.parse(fs.readFileSync(0, "utf8"));
+const required = new Set(["nexusgen-edge-proxy", "nas-backend"]);
+for (const app of apps) {
+  if (required.has(app.name) && app.pm2_env && app.pm2_env.status === "online") {
+    required.delete(app.name);
+  }
+}
+if (required.size) {
+  process.exit(1);
+}
+' >/dev/null 2>&1; then
+      pm2 save --force >/dev/null 2>&1 || warn "pm2 save failed"
+      return 0
+    fi
+    sleep 1
+  done
 
-  pm2 save --force >/dev/null 2>&1 || warn "pm2 save failed"
+  warn "pm2 apps not online after start/reload"
+  pm2 list || true
+  pm2 logs "$edgeAppName" --lines 30 --nostream || true
+  pm2 logs "$serverAppName" --lines 30 --nostream || true
+  pm2 save --force >/dev/null 2>&1 || true
+  return 1
 }
 
 main() {
@@ -2146,6 +2161,7 @@ main() {
 
   mkdir -p "$DATA_ROOT" "$INSTALL_ROOT"
   ensure_nas_env_and_dirs
+  ensure_default_storaged_layout
   install_error_log_wrapper
   install_index_maintenance_tools
   install_system_snapshot_tools
@@ -2153,7 +2169,10 @@ main() {
   init_tank_layout_best_effort
   install_bundled_binaries
   install_etc_configs
+  ensure_nas_env_and_dirs
+  ensure_default_storaged_layout
   cleanup_legacy_storaged_test_units
+  cleanup_legacy_openclaw_unit
   deploy_node_apps
   deploy_nexusgen_client_web
   deploy_ai_module
@@ -2161,15 +2180,17 @@ main() {
   # Install core systemd units before MM deploy scripts so nas-root.service exists and
   # nas-mm-docker.service can safely reference it; MM install no longer hard-restarts before nas-root is up.
   install_systemd_services
+  install_agent_tools_system_once
   install_safe_shutdown_guard
-  deploy_nas_mm_docker_stack
+  deploy_index_runtime
   deploy_file_gateway_module
   deploy_playback_control_module
   restart_core_services_strict
+  restart_default_storaged_pool_units
   start_services
-  verify_nas_mm_docker_stack
   optimize_qdrant_after_install
-  start_pm2_node_apps_best_effort
+  start_pm2_node_apps_best_effort || warn "pm2 node apps are not fully online after final retry"
+  verify_nas_mm_docker_stack || warn "nas-mm Docker stack verification failed after install"
 
   log "done"
   log "service status: sudo nas-stackctl status"

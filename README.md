@@ -4,6 +4,16 @@
 - 在开发机统一打包第三方依赖 + 业务产物
 - 在目标机一键安装、部署、开机自启
 
+## 重要架构约束
+
+修改 MM/索引 Docker、NATS/Qdrant、配置生成、安装启动顺序之前，必须先阅读：
+
+```text
+../server-data-service/nas-mm-modules/INDEX_DOCKER_GUARDRAILS.md
+```
+
+这里记录了索引运行时必须 Docker 化、UDS 通信、配置中心单一来源、禁止环境变量兜底、`doc-ocr`/`doc-postprocess` 成对启用、Qdrant/NATS 挂载路径稳定等硬性要求。
+
 ## 文件
 - `urls.example.env`：第三方软件下载地址模板（可手填）
 - `prepare_bundle.sh`：开发机执行，生成离线包
@@ -98,7 +108,7 @@ sudo bash install.sh
 - 安装/部署 `iroh`、`nas-root`、`nas-user`、`nats`、`qdrant`、`seaweedfs`、`frpc`
 - 部署 `nexusgen-server` 和 `edge-proxy` 并交给 pm2
 - 部署 `ai-system`（llama.cpp Vulkan runtime compose + gateway/worker systemd 单元）并开机自启
-- 部署 `nas-mm-docker`（`nas-mm-gateway` + `context-gate` + `core-meta` + `animal-pipeline` + `animal-model-service` + `face-pipeline` + `face-model-service` + `thumbnail` + `mm-index` + `text-index` + `doc-ocr`）并写入 `nas-mm-docker.service`
+- 部署 MM UDS 模块集（`nas-mm-gateway` + `context-gate` + `core-meta` + `animal-pipeline` + `animal-model-service` + `face-pipeline` + `face-model-service` + `thumbnail` + `mm-index` + `text-index` + `doc-ocr`）并写入宿主机服务
 - 写入 systemd 开机自启，并启用维护 timer：
   - `nas-storage-maintenance.timer`：每周低峰期执行 SeaweedFS `volume.vacuum`，并按 `NAS_ZFS_SCRUB_INTERVAL_DAYS` 对关联 ZFS pool 发起 scrub。
   - `nas-index-maintenance.timer`：索引/向量库维护。
@@ -188,67 +198,4 @@ bash prepare_bundle.sh --profile full
 
 ## 4) 独立重装 mm-index 模块（在线）
 
-用于已运行系统，仅更新 `nas-mm-gateway` / `nas-mm-modules`（含 `face-pipeline`、`mm-index`、`text-index`、`doc-ocr`）并保持其他模块在线，不做整机重装。
-
-在开发机打包：
-
-```bash
-cd build_package
-bash package_mm_index_bundle.sh
-```
-
-在目标机执行：
-
-```bash
-tar -xzf nas_mm_index_bundle_*.tar.gz
-cd nas_mm_index_bundle_*/scripts
-sudo bash install-mm-index.sh
-```
-
-`install-mm-index.sh` 默认使用 `--mode keep`，只加载已有镜像并重建容器，不会隐式重建镜像；缺镜像会报错，不会自动 build。需要重建镜像时显式传 `--mode selected` 或 `--mode all`。
-
-`--mode selected` 可用于重建并滚动重启以下容器服务：
-- `nas-mm-gateway`
-- `core-meta-module`
-- `context-gate-module`
-- `face-pipeline-module`
-- `animal-pipeline-module`
-- `video-pipeline-module`
-- `thumbnail-module`
-- `mm-index-module`
-- `text-index-module`
-- `memory-index-module`
-- `doc-ocr-module`
-- `doc-postprocess-module`
-
-## 5) macOS 本地开发（mm-index 专用）
-
-`docker-compose.yml` 默认使用 Linux 机器路径（如 `/opt/nas`、`/var/lib/nas`）。
-在 macOS 本地开发时，建议使用专用覆盖配置，不影响 Linux 打包配置：
-
-```bash
-cd build_package/mm_docker
-cp dev-macos.env.example dev-macos.env
-bash dev-macos-mm-index.sh --action up
-```
-
-常用命令：
-
-```bash
-# 仅构建
-bash dev-macos-mm-index.sh --action build
-
-# 查看状态
-bash dev-macos-mm-index.sh --action ps
-
-# 查看日志（可指定单服务）
-bash dev-macos-mm-index.sh --action logs --services "doc-ocr-module"
-
-# 停止
-bash dev-macos-mm-index.sh --action down
-```
-
-说明：
-- macOS 模式会把 Linux 路径映射到 `build_package/mm_docker/.dev-data/` 下的本地目录。
-- 在源码仓运行时，脚本会自动切换到 `server-data-service` 下的构建上下文；在离线包目录运行时，继续使用包内上下文。
-- Linux 线上安装和离线打包仍使用原始 `docker-compose.yml`，互不影响。
+1.0 release 起，MM 网关和 MM 模块只按宿主机 systemd + UDS 发布，不再提供 MM Docker 栈、MM compose 或单独 MM Docker 更新包。

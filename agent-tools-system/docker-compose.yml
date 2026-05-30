@@ -1,0 +1,21 @@
+services:
+  agent-tools-system:
+    image: ${AGENT_TOOLS_SYSTEM_IMAGE:-nexusgen/agent-tools-system:latest}
+    container_name: nexusgen-agent-tools-system
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NAS_SERVICE_REGISTRY_SOCKET: ${NAS_SERVICE_REGISTRY_SOCKET:-/run/nas/service-registry.sock}
+      AGENT_TOOLS_SERVICE_NAME: ${AGENT_TOOLS_SERVICE_NAME:-agent-tools}
+      AGENT_TOOLS_SOCKET_PATH: ${AGENT_TOOLS_SOCKET_PATH:-/run/nas/agent-tools-system/agent.sock}
+      AGENT_TOOLS_HOME: ${AGENT_TOOLS_HOME:-/var/lib/nas/agent-tools-system}
+      NEXUSGEN_FILE_IO_MODE: file-gateway-api
+      NEXUSGEN_FILE_GATEWAY_BASE_URL: ${NEXUSGEN_FILE_GATEWAY_BASE_URL:-http+unix:///run/nas/file-gateway.sock:/api/fs}
+      NEXUSGEN_FILE_GATEWAY_REQUIRE_USER_TOKEN: "1"
+    volumes:
+      - ${AGENT_TOOLS_HOME:-/var/lib/nas/agent-tools-system}:${AGENT_TOOLS_HOME:-/var/lib/nas/agent-tools-system}
+      - /run/nas:/run/nas
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

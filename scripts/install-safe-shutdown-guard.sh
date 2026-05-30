@@ -21,7 +21,7 @@ cat > /etc/systemd/system/nas-safe-shutdown.service <<'EOF'
 Description=NAS Safe Shutdown Guard
 Documentation=man:systemd.special(7)
 DefaultDependencies=no
-After=nas-file-gateway.service nas-playback-control.service nas-user.service nas-mm-docker.service nas-index-system.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service qdrant.service nats.service nas-root.service docker.service
+After=nas-file-gateway.service nas-playback-control.service nas-user.service nas-mm-docker.service nas-index-system.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service nas-infra-qdrant.service nas-infra-nats.service nas-root.service docker.service
 Before=shutdown.target reboot.target halt.target kexec.target
 Conflicts=shutdown.target reboot.target halt.target kexec.target
 
@@ -35,6 +35,13 @@ TimeoutStopSec=600
 
 [Install]
 WantedBy=multi-user.target
+EOF
+
+install -d -m 0755 /etc/systemd/system/nas-safe-shutdown.service.d
+cat > /etc/systemd/system/nas-safe-shutdown.service.d/10-fast-stop.conf <<'EOF'
+[Service]
+Environment=NAS_SHUTDOWN_UNIT_TIMEOUT_S=15
+TimeoutStopSec=90
 EOF
 
 systemctl daemon-reload

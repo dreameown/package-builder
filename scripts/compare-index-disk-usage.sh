@@ -12,7 +12,7 @@ fi
 QDRANT_URL="${QDRANT_URL%/}"
 QDRANT_API_KEY="${QDRANT_API_KEY:-${NAS_QDRANT_API_KEY:-}}"
 QDRANT_COLLECTION_PREFIX="${QDRANT_COLLECTION_PREFIX:-mmidx}"
-USER_DATA_ROOTS="${USER_DATA_ROOTS:-/data/tank /tank /mnt/data}"
+USER_DATA_ROOTS="${USER_DATA_ROOTS:-/data/tank}"
 
 hr_size() {
   local path="$1"
