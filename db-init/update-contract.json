@@ -73,7 +73,7 @@
     },
     {
       "module": "memory-index",
-      "datastores": ["sqlite"],
+      "datastores": ["sqlite", "sqlite-vector"],
       "schema_state_key": "memory_index.sqlite",
       "clean_init": "memory-index/init.sh",
       "clean_schema": "memory-index/schema.sql",
