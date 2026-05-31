@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,6 +12,18 @@ def load_json(path: Path):
         raise RuntimeError(f"failed to read JSON {path}: {exc}") from exc
 
 
+def normalize_mm_index_dims(value):
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for name, dim in value.items():
+        if isinstance(dim, (int, float)):
+            out[str(name)] = int(dim)
+        else:
+            return None
+    return out
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[2]
     errors: list[str] = []
@@ -19,6 +32,7 @@ def main() -> int:
     index_full_cfg = root / "server-data-service/nas-mm-gateway/configs/index.module-configs.full.json"
     module_root = root / "server-data-service/nas-mm-modules"
     root_defaults = root / "nas_all_in_one/pkg/config/defaults.go"
+    socket_defaults = root / "nas_all_in_one/pkg/config/mm_nas_socket_defaults.go"
 
     try:
         pd = load_json(project_default)
@@ -121,7 +135,24 @@ def main() -> int:
         if str(ingest.get("file_event_source", "")).strip() != "nats":
             errors.append(f"{project_default}: ingest.file_event_source must be nats")
 
-    # Module-local required keys: keep config-driven behavior (no hidden code fallback).
+    mm_index_cfg = full_cfg.get("nas_mm_index") if isinstance(full_cfg, dict) else None
+    want_dims = {}
+    if isinstance(mm_index_cfg, dict):
+        if "embedding_dim" in mm_index_cfg:
+            errors.append(f"{index_full_cfg}: nas_mm_index.embedding_dim is forbidden; use collection_embedding_dims only")
+        dims = mm_index_cfg.get("collection_embedding_dims")
+        normalized_dims = normalize_mm_index_dims(dims)
+        if normalized_dims is None:
+            errors.append(f"{index_full_cfg}: nas_mm_index.collection_embedding_dims is required")
+        else:
+            want_dims = normalized_dims
+            if set(want_dims) != {"face", "object", "image_global"}:
+                errors.append(f"{index_full_cfg}: nas_mm_index.collection_embedding_dims keys must be exactly face, object, image_global")
+            for name in ("face", "object", "image_global"):
+                if int(want_dims.get(name, 0) or 0) <= 0:
+                    errors.append(f"{index_full_cfg}: nas_mm_index.collection_embedding_dims.{name} must be > 0")
+
+    # Module-local required keys: keep config-driven behavior; missing owned keys fail at install guard time.
     module_required_keys = {
         "text-index-module": [
             ("config_module", "nonempty_str"),
@@ -146,6 +177,7 @@ def main() -> int:
             ("heartbeat_ttl_seconds", "positive_int"),
             ("heartbeat_subject", "nonempty_str"),
             ("file_gateway_timeout_ms", "positive_int"),
+            ("context_gate_socket", "nonempty_str"),
         ],
         "animal-pipeline-module": [
             ("config_module", "nonempty_str"),
@@ -192,6 +224,37 @@ def main() -> int:
             elif kind == "positive_int":
                 if not isinstance(value, (int, float)) or int(value) <= 0:
                     errors.append(f"{cfg_path}: {key} must be > 0")
+        if mod_name == "mm-index-module":
+            if "embedding_dim" in cfg:
+                errors.append(f"{cfg_path}: embedding_dim is forbidden; use collection_embedding_dims only")
+            dims = cfg.get("collection_embedding_dims")
+            normalized_dims = normalize_mm_index_dims(dims)
+            if normalized_dims is None:
+                errors.append(f"{cfg_path}: collection_embedding_dims is required")
+            elif want_dims and normalized_dims != want_dims:
+                errors.append(f"{cfg_path}: collection_embedding_dims must equal nas_mm_index config-center seed {want_dims}")
+
+    try:
+        socket_text = socket_defaults.read_text(encoding="utf-8")
+    except Exception as exc:
+        errors.append(f"failed to read socket defaults {socket_defaults}: {exc}")
+        socket_text = ""
+    match = re.search(r"const\s+nasMMIndexSocketJSON\s*=\s*`([^`]*)`", socket_text, re.S)
+    if not match:
+        errors.append(f"{socket_defaults}: nasMMIndexSocketJSON not found")
+    else:
+        try:
+            socket_cfg = json.loads(match.group(1))
+            if "embedding_dim" in socket_cfg:
+                errors.append(f"{socket_defaults}: nasMMIndexSocketJSON.embedding_dim is forbidden; use collection_embedding_dims only")
+            dims = socket_cfg.get("collection_embedding_dims")
+            normalized_dims = normalize_mm_index_dims(dims)
+            if normalized_dims is None:
+                errors.append(f"{socket_defaults}: nasMMIndexSocketJSON.collection_embedding_dims is required")
+            elif want_dims and normalized_dims != want_dims:
+                errors.append(f"{socket_defaults}: nasMMIndexSocketJSON.collection_embedding_dims must equal nas_mm_index config-center seed {want_dims}")
+        except Exception as exc:
+            errors.append(f"{socket_defaults}: nasMMIndexSocketJSON is not valid JSON: {exc}")
 
     if errors:
         print("[mm-config-check] FAILED:", file=sys.stderr)

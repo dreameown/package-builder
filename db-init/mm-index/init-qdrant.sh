@@ -5,7 +5,8 @@ QDRANT_URL="${QDRANT_URL:-${NAS_QDRANT_URL:-http://127.0.0.1:6333}}"
 QDRANT_URL="${QDRANT_URL%/}"
 QDRANT_API_KEY="${QDRANT_API_KEY:-${NAS_QDRANT_API_KEY:-}}"
 QDRANT_COLLECTION_PREFIX="${QDRANT_COLLECTION_PREFIX:-mmidx}"
-MM_INDEX_EMBEDDING_DIM="${MM_INDEX_EMBEDDING_DIM:-${QDRANT_VECTOR_DIM:-1024}}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MM_INDEX_CONFIG_FILE="${MM_INDEX_CONFIG_FILE:-}"
 
 curl_args=(-fsS)
 if [[ -n "$QDRANT_API_KEY" ]]; then
@@ -28,6 +29,41 @@ request() {
   rm -f "$out"
 }
 
+collection_dim() {
+  local collection="$1"
+  python3 - "$SCRIPT_DIR" "$MM_INDEX_CONFIG_FILE" "$collection" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+script_dir = Path(sys.argv[1])
+explicit_config = sys.argv[2].strip()
+collection = sys.argv[3]
+candidates = []
+if explicit_config:
+    candidates.append(Path(explicit_config))
+candidates.extend([
+    script_dir.parents[1] / "apps/nas-mm-docker/nas-mm-modules/mm-index-module/configs/config.json",
+    script_dir.parents[2] / "server-data-service/nas-mm-modules/mm-index-module/configs/config.json",
+])
+config_path = next((p for p in candidates if p.exists()), None)
+if config_path is None:
+    searched = ", ".join(str(p) for p in candidates)
+    raise SystemExit(f"mm-index config not found; searched: {searched}")
+try:
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+except Exception as exc:
+    raise SystemExit(f"failed to read mm-index config {config_path}: {exc}")
+dims = data.get("collection_embedding_dims")
+if not isinstance(dims, dict):
+    raise SystemExit(f"mm-index config missing collection_embedding_dims: {config_path}")
+value = dims.get(collection)
+if not isinstance(value, int) or value <= 0:
+    raise SystemExit(f"mm-index collection dim missing/invalid: {collection}")
+print(value)
+PY
+}
+
 expect_ok_or_exists() {
   local action="$1"
   local resp="$2"
@@ -47,14 +83,51 @@ expect_ok_or_exists() {
 }
 
 collection_body() {
+  local dim="$1"
   cat <<JSON
-{"vectors":{"size":${MM_INDEX_EMBEDDING_DIM},"distance":"Cosine","on_disk":true},"hnsw_config":{"m":16,"ef_construct":100,"on_disk":true},"optimizers_config":{"default_segment_number":2,"memmap_threshold":20000},"quantization_config":{"scalar":{"type":"int8","quantile":0.99,"always_ram":false}},"on_disk_payload":true}
+{"vectors":{"size":${dim},"distance":"Cosine","on_disk":true},"hnsw_config":{"m":16,"ef_construct":100,"on_disk":true},"optimizers_config":{"default_segment_number":2,"memmap_threshold":20000},"quantization_config":{"scalar":{"type":"int8","quantile":0.99,"always_ram":false}},"on_disk_payload":true}
 JSON
 }
 
 create_collection() {
   local collection="$1"
-  expect_ok_or_exists "collection ${collection}" "$(request PUT "/collections/${collection}" "$(collection_body)")"
+  local dim="$2"
+  ensure_collection_dim "$collection" "$dim"
+  expect_ok_or_exists "collection ${collection}" "$(request PUT "/collections/${collection}" "$(collection_body "$dim")")"
+}
+
+collection_vector_size() {
+  local collection="$1"
+  local resp status body
+  resp="$(request GET "/collections/${collection}")"
+  status="$(printf '%s\n' "$resp" | sed -n '1p')"
+  body="$(printf '%s\n' "$resp" | sed '1d')"
+  if [[ ! "$status" =~ ^2 ]]; then
+    return 0
+  fi
+  python3 - "$body" <<'PY'
+import json, sys
+body = sys.argv[1]
+try:
+    data = json.loads(body)
+    vectors = data.get("result", {}).get("config", {}).get("params", {}).get("vectors", {})
+    if isinstance(vectors, dict) and "size" in vectors:
+        print(int(vectors["size"]))
+except Exception:
+    pass
+PY
+}
+
+ensure_collection_dim() {
+  local collection="$1"
+  local want="$2"
+  local got
+  got="$(collection_vector_size "$collection" || true)"
+  if [[ -z "$got" || "$got" == "$want" ]]; then
+    return 0
+  fi
+  echo "[mm-index-qdrant] collection ${collection} dim=${got}, recreate with dim=${want}"
+  expect_ok_or_exists "drop mismatched collection ${collection}" "$(request DELETE "/collections/${collection}?wait=true")"
 }
 
 create_payload_index() {
@@ -67,7 +140,8 @@ create_payload_index() {
 main() {
   for suffix in face object image_global; do
     collection="${QDRANT_COLLECTION_PREFIX}_${suffix}"
-    create_collection "$collection"
+    dim="$(collection_dim "$suffix")"
+    create_collection "$collection" "$dim"
     create_payload_index "$collection" asset_id keyword
     create_payload_index "$collection" segment_id keyword
     create_payload_index "$collection" embedding_id keyword
