@@ -116,10 +116,10 @@ def main() -> int:
             errors.append(f"{project_default}: ingest.nats.url must be empty (injected from root NAS_NATS_URL)")
         if isinstance(completion, dict) and str(completion.get("url", "")).strip():
             errors.append(f"{project_default}: ingest.completion.url must be empty (injected from root NAS_NATS_URL)")
-        seaweed = ingest.get("seaweed_sub")
-        if isinstance(seaweed, dict) and seaweed.get("enabled") is True:
-            if str(seaweed.get("filer_address", "")).strip():
-                errors.append(f"{project_default}: ingest.seaweed_sub.filer_address must be empty (injected from root NAS_SEAWEEDFS_FILER_URL)")
+        if "seaweed_sub" in ingest:
+            errors.append(f"{project_default}: ingest.seaweed_sub is forbidden; file-gateway publishes file events to NATS")
+        if str(ingest.get("file_event_source", "")).strip() != "nats":
+            errors.append(f"{project_default}: ingest.file_event_source must be nats")
 
     # Module-local required keys: keep config-driven behavior (no hidden code fallback).
     module_required_keys = {

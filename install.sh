@@ -206,6 +206,13 @@ EOF
     rm -f "$tmp"
   }
 
+  set_env_key_if_missing() {
+    local key="$1" value="$2"
+    if ! grep -q "^${key}=" "$env_file" 2>/dev/null; then
+      set_env_key "$key" "$value"
+    fi
+  }
+
   set_env_key NAS_CONFIG_DIR /etc/nas
   set_env_key NAS_SECRETS_DIR /secret
   set_env_key NAS_STATE_DIR /var/lib/nas
@@ -215,6 +222,11 @@ EOF
   set_env_key NAS_INIT_ROOT /var/lib/nas-init
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
   set_env_key NAS_STORAGED_CONFIG_PATH /etc/nas/nas_storaged.json
+  set_env_key_if_missing NAS_NATS_URL nats://127.0.0.1:4222
+  set_env_key_if_missing NAS_NATS_LISTEN_ADDR 127.0.0.1:4222
+  set_env_key_if_missing NAS_NATS_MONITOR_ADDR 127.0.0.1:8222
+  set_env_key_if_missing NAS_QDRANT_URL http://127.0.0.1:6333
+  set_env_key_if_missing NAS_QDRANT_HTTP_ADDR 127.0.0.1:6333
   set_env_key NAS_WEED_MOUNT_HOST "$NAS_DEFAULT_WEED_MOUNT_HOST"
   set_env_key NAS_AI_MODELS_REL "$NAS_DEFAULT_AI_MODELS_REL"
   set_env_key NAS_AI_WORKSPACE_REL "$NAS_DEFAULT_AI_WORKSPACE_REL"

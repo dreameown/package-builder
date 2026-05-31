@@ -828,8 +828,6 @@ services:
       NAS_MM_RUNTIME: docker
       NAS_NATS_URL: nats://nats:4222
       NAS_QDRANT_URL: http://qdrant:6333
-    extra_hosts:
-      - "nas-host:host-gateway"
     volumes: *nas-mm-volumes
     networks:
       - nas-internal

@@ -95,13 +95,8 @@ if scan_regex '^\s*(ports|network_mode)\s*:|172\.17\.0\.1|host-gateway' \
   "$ROOT_DIR/build_package/mm_docker" \
   "$ROOT_DIR/server-data-service/nas-mm-gateway" \
   "$ROOT_DIR/server-data-service/nas-mm-modules" \
-  --glob '!build_package/mm_docker/install-mm-docker.sh' \
   --glob '!build_package/output/**'; then
   fail "Docker published ports, host networking, or Docker host gateway aliases are forbidden"
-fi
-
-if scan_regex 'host-gateway' "$ROOT_DIR/build_package/mm_docker/install-mm-docker.sh" | grep -v 'nas-host:host-gateway'; then
-  fail "Docker host gateway alias is only allowed as nas-host for SeaweedFS host-service access"
 fi
 
 if scan_regex '^\s*network_mode\s*:|host-gateway|172\.17\.0\.1|0\.0\.0\.0:|"\s*[0-9]+:[0-9]+' \
