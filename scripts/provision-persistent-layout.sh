@@ -26,6 +26,10 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=nas-path-defaults.sh
+source "$SCRIPT_DIR/nas-path-defaults.sh"
+
 SCRIPT_NAME="$(basename "$0")"
 MARKER_BEGIN="# BEGIN NAS_PERSISTENT_LAYOUT"
 MARKER_END="# END NAS_PERSISTENT_LAYOUT"
@@ -502,11 +506,11 @@ write_nas_env_defaults() {
   ensure_env_key NAS_METADATA_DB_PATH /var/lib/nas/db/metadata.db
   ensure_env_key NAS_THUMBNAIL_CACHE_DIR /var/lib/nas/mm-index/thumbnails
   ensure_env_key NAS_WEED_MOUNT_HOST "$CANONICAL_TANK"
-  ensure_env_key NAS_AI_MODELS_REL system/nas-ai/models
-  ensure_env_key NAS_AI_WORKSPACE_REL system/nas-ai/workspace
-  ensure_env_key NAS_AI_MODEL_ROOT_HOST "${CANONICAL_TANK}/system/nas-ai/models"
-  ensure_env_key NAS_AI_WORKSPACE_ROOT_HOST "${CANONICAL_TANK}/system/nas-ai/workspace"
-  ensure_env_key NAS_AI_MODEL_DIR "${CANONICAL_TANK}/system/nas-ai/models"
+  ensure_env_key NAS_AI_MODELS_REL "$NAS_DEFAULT_AI_MODELS_REL"
+  ensure_env_key NAS_AI_WORKSPACE_REL "$NAS_DEFAULT_AI_WORKSPACE_REL"
+  ensure_env_key NAS_AI_MODEL_ROOT_HOST "$NAS_DEFAULT_AI_MODEL_DIR"
+  ensure_env_key NAS_AI_WORKSPACE_ROOT_HOST "$NAS_DEFAULT_AI_WORKSPACE_ROOT"
+  ensure_env_key NAS_AI_MODEL_DIR "$NAS_DEFAULT_AI_MODEL_DIR"
   ensure_env_key DATA_ROOT "$ZFS_POOL_ROOT"
   ensure_env_key NAS_INDEX_PATH_STRIP_PREFIX "$CANONICAL_TANK"
   ensure_env_key NAS_DOCKER_DATA_DISK_SOURCE "$CANONICAL_TANK"
@@ -595,7 +599,7 @@ verify_layout() {
   [[ -w /etc/nas ]] || die "/etc/nas is not writable"
   [[ -w /secret ]] || die "/secret is not writable"
   if [[ -n "$DATA_PARTITION" ]]; then
-    [[ -w /data/tank/users ]] || die "/data/tank/users is not writable"
+    [[ -w "${CANONICAL_TANK}/users" ]] || die "${CANONICAL_TANK}/users is not writable"
   elif [[ "$REQUIRE_USER_DATA_MOUNTED" == "1" ]]; then
     path_is_on_non_root_mount "$CANONICAL_TANK" || die "$CANONICAL_TANK is not on a mounted user-data filesystem"
   fi

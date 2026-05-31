@@ -101,6 +101,14 @@ fi
 apply_source_profile_defaults
 echo "[install] source profile: ${SOURCE_PROFILE}"
 
+if [[ -f "$SCRIPT_DIR/nas-path-defaults.sh" ]]; then
+  # shellcheck source=nas-path-defaults.sh
+  source "$SCRIPT_DIR/nas-path-defaults.sh"
+else
+  # shellcheck source=scripts/nas-path-defaults.sh
+  source "$BUNDLE_ROOT/scripts/nas-path-defaults.sh"
+fi
+
 # Auto-detect profile when --profile not explicitly provided.
 # This prevents dev bundles from accidentally installing as full (docker required).
 if [[ "${profile_arg_provided}" -eq 0 ]]; then
@@ -207,16 +215,16 @@ EOF
   set_env_key NAS_INIT_ROOT /var/lib/nas-init
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
   set_env_key NAS_STORAGED_CONFIG_PATH /etc/nas/nas_storaged.json
-  set_env_key NAS_WEED_MOUNT_HOST /data/tank
-  set_env_key NAS_AI_MODELS_REL system/nas-ai/models
-  set_env_key NAS_AI_WORKSPACE_REL system/nas-ai/workspace
-  set_env_key NAS_AI_MODEL_ROOT_HOST /data/tank/system/nas-ai/models
-  set_env_key NAS_AI_WORKSPACE_ROOT_HOST /data/tank/system/nas-ai/workspace
-  set_env_key NAS_AI_MODEL_DIR /data/tank/system/nas-ai/models
-  set_env_key NAS_INDEX_PATH_STRIP_PREFIX /data/tank
-  set_env_key NAS_DOCKER_DATA_DISK_SOURCE /data/tank
-  set_env_key NAS_DOCKER_DATA_DISK_MOUNT_TARGET /data/tank
-  set_env_key NAS_DOCKER_WORKSPACE_ROOT /data/tank/nas-workspaces
+  set_env_key NAS_WEED_MOUNT_HOST "$NAS_DEFAULT_WEED_MOUNT_HOST"
+  set_env_key NAS_AI_MODELS_REL "$NAS_DEFAULT_AI_MODELS_REL"
+  set_env_key NAS_AI_WORKSPACE_REL "$NAS_DEFAULT_AI_WORKSPACE_REL"
+  set_env_key NAS_AI_MODEL_ROOT_HOST "$NAS_DEFAULT_AI_MODEL_DIR"
+  set_env_key NAS_AI_WORKSPACE_ROOT_HOST "$NAS_DEFAULT_AI_WORKSPACE_ROOT"
+  set_env_key NAS_AI_MODEL_DIR "$NAS_DEFAULT_AI_MODEL_DIR"
+  set_env_key NAS_INDEX_PATH_STRIP_PREFIX "$NAS_DEFAULT_INDEX_PATH_STRIP_PREFIX"
+  set_env_key NAS_DOCKER_DATA_DISK_SOURCE "$NAS_DEFAULT_WEED_MOUNT_HOST"
+  set_env_key NAS_DOCKER_DATA_DISK_MOUNT_TARGET "$NAS_DEFAULT_WEED_MOUNT_HOST"
+  set_env_key NAS_DOCKER_WORKSPACE_ROOT "$NAS_DEFAULT_DOCKER_WORKSPACE_ROOT"
 
   # shellcheck disable=SC1090
   source "$env_file"
@@ -336,7 +344,7 @@ EOF
 
 ensure_default_storaged_layout() {
   local cfg_path="${NAS_STORAGED_CONFIG_PATH:-/etc/nas/nas_storaged.json}"
-  mkdir -p "$(dirname "$cfg_path")" /data/tank /data/tank/system/nas-ai/models /data/tank/system/nas-ai/workspace
+  mkdir -p "$(dirname "$cfg_path")" "$NAS_DEFAULT_WEED_MOUNT_HOST" "$NAS_DEFAULT_AI_MODEL_DIR" "$NAS_DEFAULT_AI_WORKSPACE_ROOT"
   if [[ ! -f "$cfg_path" ]]; then
     cat > "$cfg_path" <<'EOF'
 {
@@ -347,11 +355,12 @@ ensure_default_storaged_layout() {
 }
 EOF
   fi
-  python3 - "$cfg_path" <<'PY'
+  python3 - "$cfg_path" "$NAS_DEFAULT_WEED_MOUNT_HOST" <<'PY'
 import json
 import sys
 
 path = sys.argv[1]
+mount_dir = sys.argv[2]
 with open(path, "r", encoding="utf-8") as f:
     cfg = json.load(f)
 
@@ -367,7 +376,7 @@ canonical = {
     "id": "tank",
     "root_dir": "/tank",
     "data_dir": "/tank/seaweedfs",
-    "mount_dir": "/data/tank",
+    "mount_dir": mount_dir,
     "enabled": True,
     "collection": "default",
     "allow_others": True,
@@ -412,14 +421,14 @@ restart_default_storaged_pool_units() {
   if findmnt -rn /mnt/tank >/dev/null 2>&1; then
     umount /mnt/tank >/dev/null 2>&1 || umount -l /mnt/tank >/dev/null 2>&1 || warn "failed to unmount legacy /mnt/tank"
   fi
-  mkdir -p /data/tank || true
+  mkdir -p "$NAS_DEFAULT_WEED_MOUNT_HOST" || true
   if systemctl list-unit-files seaweedfs-tank-server.service >/dev/null 2>&1; then
     systemctl restart seaweedfs-tank-server.service || warn "restart seaweedfs-tank-server.service failed"
   fi
   if systemctl list-unit-files seaweedfs-tank-mount.service >/dev/null 2>&1; then
     systemctl start seaweedfs-tank-mount.service || warn "start seaweedfs-tank-mount.service failed"
   fi
-  mkdir -p /data/tank/system/nas-ai/models /data/tank/system/nas-ai/workspace /data/tank/nas-workspaces || true
+  mkdir -p "$NAS_DEFAULT_AI_MODEL_DIR" "$NAS_DEFAULT_AI_WORKSPACE_ROOT" "$NAS_DEFAULT_DOCKER_WORKSPACE_ROOT" || true
   if findmnt -rn /mnt/tank >/dev/null 2>&1; then
     umount /mnt/tank >/dev/null 2>&1 || umount -l /mnt/tank >/dev/null 2>&1 || warn "legacy /mnt/tank still mounted"
   fi
@@ -1219,7 +1228,7 @@ deploy_nexusgen_client_web() {
 
 install_bundled_ai_model_artifacts() {
   local src="$APPS_DIR/ai-system/models"
-  local dst="${NAS_AI_MODEL_ROOT_HOST:-/data/tank/system/nas-ai/models}"
+  local dst="${NAS_AI_MODEL_DIR:-${NAS_AI_MODEL_ROOT_HOST:-$NAS_DEFAULT_AI_MODEL_DIR}}"
   mkdir -p "$dst"
   if [[ -d "$src" ]]; then
     log "installing bundled AI model artifacts"
@@ -2004,9 +2013,21 @@ start_services() {
   systemctl start nas-agent-tools-system.service || true
   systemctl start nas-file-gateway.service nas-playback-control.service || true
   if install_uses_ai_docker_runtime; then
-    systemctl start nas-ai-runtime.service || true
+    systemctl restart nas-ai-runtime.service || systemctl start nas-ai-runtime.service || true
   fi
-  systemctl start nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service || true
+  systemctl restart nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service \
+    || systemctl start nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service \
+    || true
+  local ai_gateway_sock="${AI_GATEWAY_UNIX_SOCKET:-${NAS_RUN_DIR:-/run/nas}/ai-gateway.sock}"
+  local ai_wait_i
+  for ai_wait_i in $(seq 1 120); do
+    [[ -S "$ai_gateway_sock" ]] && break
+    sleep 1
+  done
+  if [[ ! -S "$ai_gateway_sock" ]]; then
+    warn "AI gateway socket not ready after 120s: $ai_gateway_sock"
+    journalctl -u nas-ai-gateway.service -n 120 --no-pager || true
+  fi
   systemctl start nas-mm-docker.service
   systemctl start nas-stack.target || true
 }

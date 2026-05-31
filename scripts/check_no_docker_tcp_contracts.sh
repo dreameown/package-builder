@@ -19,12 +19,15 @@ scan_regex() {
 
   local -a roots=()
   local -a excludes=()
+  local roots_count=0
+  local excludes_count=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --glob)
         [[ $# -ge 2 ]] || fail "missing value for --glob"
         if [[ "$2" == !* ]]; then
           excludes+=( "${2#!}" )
+          excludes_count=$((excludes_count + 1))
         fi
         shift 2
         ;;
@@ -33,12 +36,13 @@ scan_regex() {
         ;;
       *)
         roots+=( "$1" )
+        roots_count=$((roots_count + 1))
         shift
         ;;
     esac
   done
 
-  (( ${#roots[@]} > 0 )) || fail "release guard scan has no roots"
+  (( roots_count > 0 )) || fail "release guard scan has no roots"
 
   local found=1
   local file rel ex prefix out
@@ -47,14 +51,16 @@ scan_regex() {
     [[ "$rel" == .git/* || "$rel" == */.git/* ]] && continue
     [[ "$rel" == */build/* || "$rel" == */dist/* || "$rel" == */node_modules/* ]] && continue
     perl -e 'exit((-T shift) ? 0 : 1)' "$file" 2>/dev/null || continue
-    for ex in "${excludes[@]}"; do
-      if [[ "$ex" == */** ]]; then
-        prefix="${ex%/**}"
-        [[ "$rel" == "$prefix"/* ]] && continue 2
-      elif [[ "$rel" == $ex ]]; then
-        continue 2
-      fi
-    done
+    if (( excludes_count > 0 )); then
+      for ex in "${excludes[@]}"; do
+        if [[ "$ex" == */** ]]; then
+          prefix="${ex%/**}"
+          [[ "$rel" == "$prefix"/* ]] && continue 2
+        elif [[ "$rel" == $ex ]]; then
+          continue 2
+        fi
+      done
+    fi
     out="$(PATTERN="$pattern" perl -ne 'BEGIN { $p = $ENV{"PATTERN"} } print "$ARGV:$.:$_" if /$p/' "$file")"
     if [[ -n "$out" ]]; then
       printf '%s\n' "$out"
@@ -84,14 +90,31 @@ if scan_regex '^\s*EXPOSE\b' \
   fail "Dockerfile EXPOSE is forbidden in the release tree"
 fi
 
-if scan_regex '^\s*(ports|network_mode)\s*:|host-gateway|172\.17\.0\.1' \
-  "$ROOT_DIR/server-data-service/ai-system" \
+if scan_regex '^\s*(ports|network_mode)\s*:|172\.17\.0\.1|host-gateway' \
   "$ROOT_DIR/build_package/agent-tools-system" \
   "$ROOT_DIR/build_package/mm_docker" \
   "$ROOT_DIR/server-data-service/nas-mm-gateway" \
   "$ROOT_DIR/server-data-service/nas-mm-modules" \
+  --glob '!build_package/mm_docker/install-mm-docker.sh' \
   --glob '!build_package/output/**'; then
   fail "Docker published ports, host networking, or Docker host gateway aliases are forbidden"
+fi
+
+if scan_regex 'host-gateway' "$ROOT_DIR/build_package/mm_docker/install-mm-docker.sh" | grep -v 'nas-host:host-gateway'; then
+  fail "Docker host gateway alias is only allowed as nas-host for SeaweedFS host-service access"
+fi
+
+if scan_regex '^\s*network_mode\s*:|host-gateway|172\.17\.0\.1|0\.0\.0\.0:|"\s*[0-9]+:[0-9]+' \
+  "$ROOT_DIR/server-data-service/ai-system" \
+  --glob '!server-data-service/ai-system/docker-compose.yml'; then
+  fail "AI runtime may only publish model ports through explicit 127.0.0.1 bindings in docker-compose.yml"
+fi
+
+if scan_regex 'AI_UPSTREAM_CHAT_BASE_URL=http://llm-runtime|AI_UPSTREAM_EMBED_(CPU_|GPU_)?BASE_URL=http://embed-runtime' \
+  "$ROOT_DIR/server-data-service/ai-system/config" \
+  "$ROOT_DIR/server-data-service/ai-system/deploy/systemd" \
+  "$ROOT_DIR/server-data-service/ai-system/scripts"; then
+  fail "host systemd AI services must use host-loopback model runtime URLs, not Docker service DNS names"
 fi
 
 if scan_regex 'AI_GATEWAY_LISTEN|NAS_MM_GATEWAY_HTTP_BASE|127\.0\.0\.1:82/v1|:82/v1|127\.0\.0\.1:8100|localhost:8100|:8100|0\.0\.0\.0:191[0-9]+|DOC_OCR_BIND|DOC_POSTPROCESS_BIND|FACE_MODEL_BIND|ANIMAL_MODEL_BIND|DOC_POSTPROCESS_DOC_OCR_BASE_URL|module\.base_url' \

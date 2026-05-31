@@ -50,10 +50,10 @@ cp urls.example.env urls.env
 /opt/nas/system/nas-ai/models/private/face-main/insightface/models/buffalo_l/
 ```
 
-模型根目录以 `apps/ai-system/config/runtime.env` 中的 `NAS_AI_MODEL_ROOT_HOST` 为准，默认：
+模型根目录以 `nas-config` / `/etc/nas/nas.env` 中的 `NAS_AI_MODEL_DIR` 为准，打包侧默认只在 `scripts/nas-path-defaults.sh` 中维护：
 
 ```bash
-NAS_AI_MODEL_ROOT_HOST=/opt/nas/system/nas-ai/models
+NAS_DEFAULT_AI_MODEL_DIR=/opt/nas/system/nas-ai/models
 ```
 
 `NAS_WEED_MOUNT_HOST` 和 `NAS_AI_MODELS_REL` 仅保留兼容旧脚本的派生参数，新增代码不要再手动拼历史默认模型路径。

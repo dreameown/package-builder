@@ -9,5 +9,13 @@ fi
 systemctl disable --now nats.service qdrant.service >/dev/null 2>&1 || true
 systemctl kill nats.service qdrant.service >/dev/null 2>&1 || true
 systemctl reset-failed nats.service qdrant.service >/dev/null 2>&1 || true
+rm -f \
+  /etc/systemd/system/nats.service \
+  /etc/systemd/system/qdrant.service \
+  /usr/lib/systemd/system/nats.service \
+  /usr/lib/systemd/system/qdrant.service \
+  /lib/systemd/system/nats.service \
+  /lib/systemd/system/qdrant.service
+systemctl daemon-reload
 
-echo "disabled host nats.service/qdrant.service autostart"
+echo "removed legacy host nats.service/qdrant.service units; Docker infra owns NATS/Qdrant"

@@ -78,9 +78,23 @@ else
 fi
 echo "[install-mm-docker] source profile: ${SOURCE_PROFILE}"
 
+if [[ -f "$SCRIPT_DIR/nas-path-defaults.sh" ]]; then
+  # shellcheck source=nas-path-defaults.sh
+  source "$SCRIPT_DIR/nas-path-defaults.sh"
+elif [[ -f "$SCRIPT_DIR/../../scripts/nas-path-defaults.sh" ]]; then
+  # shellcheck source=../../scripts/nas-path-defaults.sh
+  source "$SCRIPT_DIR/../../scripts/nas-path-defaults.sh"
+else
+  echo "[install-mm-docker][error] nas-path-defaults.sh not found" >&2
+  exit 1
+fi
+
 SCRIPT_REAL="$(cd "$SCRIPT_DIR" && pwd -P)"
 mkdir -p "$STACK_ROOT"
 STACK_REAL="$(cd "$STACK_ROOT" && pwd -P)"
+CONFIG_STATE_DIR="${NAS_STATE_DIR:-/var/lib/nas}/mm-docker"
+CONFIG_STATE_FILE="$CONFIG_STATE_DIR/runtime-config.sha256"
+CONFIG_CHANGE_DIR="$STACK_ROOT/.install-config-changed"
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "docker is required" >&2
@@ -179,6 +193,31 @@ context_sha() {
 
 image_context_sha() {
   docker image inspect -f '{{ index .Config.Labels "org.nas.context-sha" }}' "$1" 2>/dev/null || true
+}
+
+runtime_config_sha() {
+  (
+    printf '%s\n' \
+      "$STACK_ROOT/docker-compose.yml" \
+      "/etc/nas/nas.env" \
+      "/etc/systemd/system/nas-mm-docker.service" \
+      "/opt/nas-ai-module/config/runtime.env" \
+      "/opt/nas-stack/apps/ai-system/config/runtime.env"
+    [[ -d "$STACK_ROOT/scripts" ]] && find "$STACK_ROOT/scripts" -type f
+    [[ -d "$STACK_ROOT/nas-mm-gateway/configs" ]] && find "$STACK_ROOT/nas-mm-gateway/configs" -type f
+    [[ -d "$STACK_ROOT/nas-mm-modules" ]] && find "$STACK_ROOT/nas-mm-modules" -path '*/configs/*' -type f
+    [[ -d /var/lib/nas/mm-config ]] && find /var/lib/nas/mm-config -type f
+  ) \
+    | LC_ALL=C sort -u \
+    | while IFS= read -r file; do
+        [[ -f "$file" ]] || continue
+        case "$file" in
+          *.pyc|*/__pycache__/*|*/.DS_Store) continue ;;
+        esac
+        printf '%s  %s\n' "$(sha256sum "$file" | awk '{print $1}')" "$file"
+      done \
+    | sha256sum \
+    | awk '{print $1}'
 }
 
 image_context_matches() {
@@ -584,6 +623,13 @@ for f in \
   [[ -f "$dst" ]] || cp "$src" "$dst"
 done
 
+if [[ -f /etc/nas/nas.env ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source /etc/nas/nas.env
+  set +a
+fi
+
 write_mm_runtime_config() {
   local key="$1" dst="$2"
   mkdir -p "$(dirname "$dst")"
@@ -600,7 +646,34 @@ write_mm_runtime_config() {
     echo "[install-mm-docker][error] module config center key missing: $key in $index_cfg" >&2
     exit 1
   fi
-  jq ".${key}" "$index_cfg" > "$dst"
+  jq ".${key}" "$index_cfg" | NAS_RUN_DIR_VALUE="${NAS_RUN_DIR:-/run/nas}" python3 -c '
+import json
+import os
+import sys
+
+run_dir = os.environ.get("NAS_RUN_DIR_VALUE", "").strip()
+doc = json.load(sys.stdin)
+socket_keys = (
+    "listen_unix_socket",
+    "socket_path",
+    "mm_index_socket",
+    "file_gateway_socket",
+    "model_service_socket",
+    "doc_ocr_socket",
+    "face_pipeline_socket",
+    "animal_pipeline_socket",
+)
+for key in socket_keys:
+    value = doc.get(key)
+    if not isinstance(value, str):
+        continue
+    value = value.strip()
+    if value and run_dir and not os.path.isabs(value):
+        value = os.path.join(run_dir, value)
+    doc[key] = value
+json.dump(doc, sys.stdout, ensure_ascii=False, indent=2)
+sys.stdout.write("\n")
+' > "$dst"
   chmod 0644 "$dst" 2>/dev/null || true
 }
 
@@ -621,8 +694,9 @@ if [[ -f /opt/nas-stack/apps/ai-system/config/runtime.env ]]; then
   source /opt/nas-stack/apps/ai-system/config/runtime.env
   set +a
 fi
-NAS_AI_MODEL_ROOT_HOST="${NAS_AI_MODEL_ROOT_HOST:-/data/tank/system/nas-ai/models}"
+NAS_AI_MODEL_ROOT_HOST="${NAS_AI_MODEL_DIR:-${NAS_AI_MODEL_ROOT_HOST:-$NAS_DEFAULT_AI_MODEL_DIR}}"
 mkdir -p \
+  "$NAS_AI_MODEL_ROOT_HOST/private/face-main/insightface" \
   "$NAS_AI_MODEL_ROOT_HOST/private/animal-main" \
   "$NAS_AI_MODEL_ROOT_HOST/private/animal-main/.hf/transformers"
 
@@ -742,6 +816,8 @@ x-nas-mm-volumes: &nas-mm-volumes
   - /run/nas:/run/nas
   - /var/lib/nas:/var/lib/nas
   - /data:/data
+  - __NAS_AI_MODEL_ROOT_HOST__/private/face-main/insightface:/models/insightface:ro
+  - __NAS_AI_MODEL_ROOT_HOST__/private/animal-main:/models/animal:ro
 
 services:
   nas-mm-gateway:
@@ -749,8 +825,11 @@ services:
     container_name: nas-mm-gateway
     restart: unless-stopped
     environment:
+      NAS_MM_RUNTIME: docker
       NAS_NATS_URL: nats://nats:4222
       NAS_QDRANT_URL: http://qdrant:6333
+    extra_hosts:
+      - "nas-host:host-gateway"
     volumes: *nas-mm-volumes
     networks:
       - nas-internal
@@ -863,6 +942,14 @@ networks:
   nas-internal:
     name: nas-internal
 EOF
+python3 - "$STACK_ROOT/docker-compose.yml" "$NAS_AI_MODEL_ROOT_HOST" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+model_root = sys.argv[2].rstrip("/")
+path.write_text(path.read_text(encoding="utf-8").replace("__NAS_AI_MODEL_ROOT_HOST__", model_root), encoding="utf-8")
+PY
 
 cat > "$STACK_ROOT/scripts/manage-mm-stack.sh" <<'EOS'
 #!/usr/bin/env bash
@@ -924,7 +1011,9 @@ ensure_lightweight_images() {
     return 0
   fi
 
-  echo "[manage-mm-stack] building missing lightweight service images: ${missing[*]}" >&2
+  echo "[manage-mm-stack][error] required lightweight service images are missing: ${missing[*]}" >&2
+  echo "[manage-mm-stack][error] reinstall the bundle or run install-time image rebuild before starting nas-mm-docker" >&2
+  return 1
 }
 
 ensure_heavy_ocr_images() {
@@ -1120,6 +1209,41 @@ start_available_services() {
   fi
 }
 
+verify_started_services() {
+  if (( ${#START_SERVICES[@]} == 0 )); then
+    echo "[manage-mm-stack][error] no Docker services selected for start" >&2
+    return 1
+  fi
+
+  local service deadline running failed=()
+  deadline=$((SECONDS + ${MM_DOCKER_START_VERIFY_WAIT_S:-30}))
+  while :; do
+    failed=()
+    for service in "${START_SERVICES[@]}"; do
+      running="$(docker inspect -f '{{.State.Running}}' "$service" 2>/dev/null || true)"
+      if [[ "$running" != "true" ]]; then
+        failed+=( "$service" )
+      fi
+    done
+    if (( ${#failed[@]} == 0 )); then
+      echo "[manage-mm-stack] verified running Docker services: ${START_SERVICES[*]}"
+      return 0
+    fi
+    (( SECONDS >= deadline )) && break
+    sleep 1
+  done
+
+  echo "[manage-mm-stack][error] Docker services failed to stay running: ${failed[*]}" >&2
+  echo "[manage-mm-stack][error] docker compose status:" >&2
+  local_compose="$(compose_cmd)"
+  $local_compose -f "$STACK_ROOT/docker-compose.yml" ps >&2 || true
+  for service in "${failed[@]}"; do
+    echo "[manage-mm-stack][error] recent logs for $service:" >&2
+    docker logs --tail 80 "$service" >&2 || true
+  done
+  return 1
+}
+
 build_deferred_heavy_services_background() {
   if (( ${#DEFERRED_HEAVY_SERVICES[@]} == 0 )); then
     return 0
@@ -1231,6 +1355,7 @@ case "$ACTION" in
     local_compose="$(compose_cmd)"
     cd "$STACK_ROOT"
     $local_compose -f "$STACK_ROOT/docker-compose.yml" up -d "${START_SERVICES[@]}"
+    verify_started_services
     build_deferred_heavy_services_background
     ;;
   stop)
@@ -1249,14 +1374,15 @@ chmod +x "$STACK_ROOT/scripts/manage-mm-stack.sh"
 cat > /etc/systemd/system/nas-mm-docker.service <<'EOF'
 [Unit]
 Description=NAS MM Docker Stack
-After=docker.service nas-root.service nas-infra-nats.service nas-infra-qdrant.service
-Wants=docker.service nas-root.service nas-infra-nats.service nas-infra-qdrant.service
+After=docker.service nas-root.service nas-infra-nats.service nas-infra-qdrant.service nas-ai-gateway.service
+Wants=docker.service nas-root.service nas-infra-nats.service nas-infra-qdrant.service nas-ai-gateway.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=__STACK_ROOT__
 EnvironmentFile=-/etc/nas/nas.env
+EnvironmentFile=-/opt/nas-ai-module/config/runtime.env
 Environment=SOURCE_PROFILE=__SOURCE_PROFILE__
 Environment=GOPROXY=__GOPROXY_VALUE__
 Environment=GOSUMDB=__GOSUMDB_VALUE__
@@ -1274,6 +1400,7 @@ Environment=MM_DOCKER_REBUILD_MODE=__MM_DOCKER_REBUILD_MODE_VALUE__
 Environment="MM_DOCKER_REBUILD_SERVICES=__MM_DOCKER_REBUILD_SERVICES_VALUE__"
 # MM runtime runs in Docker containers. Containers share /run/nas for Unix
 # domain sockets and do not publish any TCP ports.
+ExecStartPre=/bin/bash -lc 'sock="${AI_GATEWAY_UNIX_SOCKET:-${NAS_RUN_DIR:-/run/nas}/ai-gateway.sock}"; for i in $(seq 1 120); do [[ -S "$sock" ]] && exit 0; sleep 1; done; echo "AI gateway socket not ready: $sock" >&2; exit 1'
 ExecStart=__STACK_ROOT__/scripts/manage-mm-stack.sh start __STACK_ROOT__
 ExecStop=__STACK_ROOT__/scripts/manage-mm-stack.sh stop __STACK_ROOT__
 StandardOutput=journal
@@ -1365,6 +1492,16 @@ write_mm_module_service nas-mm-index.service "NAS MM Index Module (UDS)" "nas-mm
 write_mm_module_service nas-mm-text-index.service "NAS MM Text Index Module (UDS)" "nas-mm-modules/text-index-module" text-index-module
 write_mm_module_service nas-mm-memory-index.service "NAS MM Memory Index Module (UDS)" "nas-mm-modules/memory-index-module" memory-index-module
 
+runtime_config_previous_sha="$(cat "$CONFIG_STATE_FILE" 2>/dev/null || true)"
+runtime_config_current_sha="$(runtime_config_sha)"
+runtime_config_changed=0
+rm -rf "$CONFIG_CHANGE_DIR"
+mkdir -p "$CONFIG_CHANGE_DIR"
+if [[ -z "$runtime_config_previous_sha" || "$runtime_config_previous_sha" != "$runtime_config_current_sha" ]]; then
+  runtime_config_changed=1
+  : > "$CONFIG_CHANGE_DIR/runtime-config"
+fi
+
 systemctl daemon-reload
 systemctl disable --now \
   nas-mm-gateway.service \
@@ -1380,15 +1517,29 @@ systemctl disable --now \
 systemctl unmask nas-mm-docker.service >/dev/null 2>&1 || true
 systemctl enable nas-mm-docker.service
 # Bundle install runs this before install_systemd_services may have run; nas-root/socket may not exist yet.
-# Restart the stack only when an image changed; repeat installs should keep running containers hot.
+# Restart only when image or runtime config fingerprints changed; otherwise keep hot containers running.
 if systemctl is-active --quiet nas-root.service 2>/dev/null; then
+  service_apply_ok=0
   if find "${IMAGE_CHANGE_DIR:-$STACK_ROOT/.install-images-changed}" -type f -print -quit 2>/dev/null | grep -q .; then
     changed_services="$(find "${IMAGE_CHANGE_DIR:-$STACK_ROOT/.install-images-changed}" -type f -printf '%f ' 2>/dev/null || true)"
     echo "[install-mm-docker] image changes detected, restarting nas-mm-docker: ${changed_services:-unknown}"
-    systemctl restart nas-mm-docker.service || echo "[install-mm-docker][warn] nas-mm-docker restart failed (fix nas-root/socket then: systemctl start nas-mm-docker.service)" >&2
+    systemctl restart nas-mm-docker.service && service_apply_ok=1 \
+      || echo "[install-mm-docker][warn] nas-mm-docker restart failed (fix nas-root/socket then: systemctl restart nas-mm-docker.service)" >&2
+  elif [[ "$runtime_config_changed" == "1" ]]; then
+    echo "[install-mm-docker] runtime config changed, restarting nas-mm-docker"
+    systemctl restart nas-mm-docker.service && service_apply_ok=1 \
+      || echo "[install-mm-docker][warn] nas-mm-docker restart failed (fix nas-root/socket then: systemctl restart nas-mm-docker.service)" >&2
+  elif systemctl is-active --quiet nas-mm-docker.service 2>/dev/null; then
+    echo "[install-mm-docker] no MM image/config changes detected; keeping nas-mm-docker running"
+    service_apply_ok=1
   else
-    echo "[install-mm-docker] no MM image changes detected; ensuring nas-mm-docker is started"
-    systemctl start nas-mm-docker.service || echo "[install-mm-docker][warn] nas-mm-docker start failed (fix nas-root/socket then: systemctl start nas-mm-docker.service)" >&2
+    echo "[install-mm-docker] no MM image/config changes detected; starting nas-mm-docker"
+    systemctl start nas-mm-docker.service && service_apply_ok=1 \
+      || echo "[install-mm-docker][warn] nas-mm-docker start failed (fix nas-root/socket then: systemctl start nas-mm-docker.service)" >&2
+  fi
+  if [[ "$service_apply_ok" == "1" ]]; then
+    mkdir -p "$CONFIG_STATE_DIR"
+    printf '%s\n' "$runtime_config_current_sha" > "$CONFIG_STATE_FILE"
   fi
 else
   echo "[install-mm-docker] nas-root not active yet; nas-mm-docker enabled only — start after nas-root (e.g. systemctl start nas-stack.target)"

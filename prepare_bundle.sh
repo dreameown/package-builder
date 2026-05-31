@@ -85,6 +85,8 @@ esac
 # shellcheck source=scripts/source-profile.sh
 source "$BUILD_DIR/scripts/source-profile.sh"
 apply_source_profile_defaults
+# shellcheck source=scripts/nas-path-defaults.sh
+source "$BUILD_DIR/scripts/nas-path-defaults.sh"
 
 BUNDLE_SUFFIX=""
 if [[ "$BUNDLE_PROFILE" != "full" ]]; then
@@ -260,16 +262,16 @@ write_nas_env_config() {
   write_kv_line "$dst" "NAS_IDENTITY_ROOT" "/var/lib/nas/identity"
   write_kv_line "$dst" "NAS_INIT_ROOT" "/var/lib/nas-init"
   write_kv_line "$dst" "NAS_STORAGED_CONFIG_PATH" "/etc/nas/nas_storaged.json"
-  write_kv_line "$dst" "NAS_WEED_MOUNT_HOST" "/data/tank"
-  write_kv_line "$dst" "NAS_AI_MODELS_REL" "system/nas-ai/models"
-  write_kv_line "$dst" "NAS_AI_WORKSPACE_REL" "system/nas-ai/workspace"
-  write_kv_line "$dst" "NAS_AI_MODEL_ROOT_HOST" "/data/tank/system/nas-ai/models"
-  write_kv_line "$dst" "NAS_AI_WORKSPACE_ROOT_HOST" "/data/tank/system/nas-ai/workspace"
-  write_kv_line "$dst" "NAS_AI_MODEL_DIR" "/data/tank/system/nas-ai/models"
-  write_kv_line "$dst" "NAS_INDEX_PATH_STRIP_PREFIX" "/data/tank"
-  write_kv_line "$dst" "NAS_DOCKER_DATA_DISK_SOURCE" "/data/tank"
-  write_kv_line "$dst" "NAS_DOCKER_DATA_DISK_MOUNT_TARGET" "/data/tank"
-  write_kv_line "$dst" "NAS_DOCKER_WORKSPACE_ROOT" "/data/tank/nas-workspaces"
+  write_kv_line "$dst" "NAS_WEED_MOUNT_HOST" "$NAS_DEFAULT_WEED_MOUNT_HOST"
+  write_kv_line "$dst" "NAS_AI_MODELS_REL" "$NAS_DEFAULT_AI_MODELS_REL"
+  write_kv_line "$dst" "NAS_AI_WORKSPACE_REL" "$NAS_DEFAULT_AI_WORKSPACE_REL"
+  write_kv_line "$dst" "NAS_AI_MODEL_ROOT_HOST" "$NAS_DEFAULT_AI_MODEL_DIR"
+  write_kv_line "$dst" "NAS_AI_WORKSPACE_ROOT_HOST" "$NAS_DEFAULT_AI_WORKSPACE_ROOT"
+  write_kv_line "$dst" "NAS_AI_MODEL_DIR" "$NAS_DEFAULT_AI_MODEL_DIR"
+  write_kv_line "$dst" "NAS_INDEX_PATH_STRIP_PREFIX" "$NAS_DEFAULT_INDEX_PATH_STRIP_PREFIX"
+  write_kv_line "$dst" "NAS_DOCKER_DATA_DISK_SOURCE" "$NAS_DEFAULT_WEED_MOUNT_HOST"
+  write_kv_line "$dst" "NAS_DOCKER_DATA_DISK_MOUNT_TARGET" "$NAS_DEFAULT_WEED_MOUNT_HOST"
+  write_kv_line "$dst" "NAS_DOCKER_WORKSPACE_ROOT" "$NAS_DEFAULT_DOCKER_WORKSPACE_ROOT"
 }
 
 mm_platform_to_go() {
@@ -692,6 +694,9 @@ python3 "$BUILD_DIR/scripts/check_mm_config_preflight.py"
 log "run Docker/MM TCP contract guard"
 bash "$BUILD_DIR/scripts/check_no_docker_tcp_contracts.sh"
 
+log "run config source contract guard"
+bash "$BUILD_DIR/scripts/check_config_source_contracts.sh"
+
 export npm_config_update_notifier=false
 export npm_config_audit=false
 export npm_config_fund=false
@@ -904,9 +909,12 @@ log "prepare nas-mm docker stack"
 mkdir -p "$BUNDLE_DIR/apps/nas-mm-docker"
 require_copy "$BUILD_DIR/mm_docker/install-mm-docker.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
 require_copy "$BUILD_DIR/scripts/source-profile.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
+require_copy "$BUILD_DIR/scripts/nas-path-defaults.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
 chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/install-mm-docker.sh"
 chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/source-profile.sh"
+chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/nas-path-defaults.sh"
 require_copy "$BUILD_DIR/scripts/source-profile.sh" "$BUNDLE_DIR/scripts/source-profile.sh"
+require_copy "$BUILD_DIR/scripts/nas-path-defaults.sh" "$BUNDLE_DIR/scripts/nas-path-defaults.sh"
 chmod +x "$BUNDLE_DIR/scripts/source-profile.sh"
 python3 "$BUILD_DIR/scripts/validate-db-update-contract.py" "$BUILD_DIR/db-init"
 require_copy "$BUILD_DIR/db-init/" "$BUNDLE_DIR/db-init/"
@@ -1042,6 +1050,10 @@ fi
 if [[ -f "$BUILD_DIR/scripts/compare-index-disk-usage.sh" ]]; then
   cp "$BUILD_DIR/scripts/compare-index-disk-usage.sh" "$BUNDLE_DIR/scripts/compare-index-disk-usage.sh"
   chmod +x "$BUNDLE_DIR/scripts/compare-index-disk-usage.sh"
+fi
+if [[ -f "$BUILD_DIR/scripts/check_config_source_contracts.sh" ]]; then
+  cp "$BUILD_DIR/scripts/check_config_source_contracts.sh" "$BUNDLE_DIR/scripts/check_config_source_contracts.sh"
+  chmod +x "$BUNDLE_DIR/scripts/check_config_source_contracts.sh"
 fi
 if [[ -f "$BUILD_DIR/scripts/run-index-maintenance.sh" ]]; then
   cp "$BUILD_DIR/scripts/run-index-maintenance.sh" "$BUNDLE_DIR/scripts/run-index-maintenance.sh"
