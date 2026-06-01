@@ -239,6 +239,7 @@ write_nas_env_config() {
   local src="$ROOT_DIR/deploy/systemd/nas.env"
   local dst_dir="$BUNDLE_DIR/etc_config/nas"
   local dst="$dst_dir/nas.env"
+  local center_auth_url="${NAS_CENTER_AUTH_URL:-https://mixer.nexusgen.net/auth}"
   mkdir -p "$dst_dir"
   if [[ -f "$src" ]]; then
     cp "$src" "$dst"
@@ -246,9 +247,9 @@ write_nas_env_config() {
     : > "$dst"
   fi
 
-  write_kv_line "$dst" "NAS_CENTER_AUTH_URL" "${NAS_CENTER_AUTH_URL:-https://mixer.nexusgen.net/auth}"
+  write_kv_line "$dst" "NAS_CENTER_AUTH_URL" "$center_auth_url"
   write_kv_line "$dst" "NAS_AUTHD_CLOUD_V2_WORKER" "${NAS_AUTHD_CLOUD_V2_WORKER:-1}"
-  write_kv_line "$dst" "NAS_AUTHD_CENTER_AUTH_URL" "${NAS_AUTHD_CENTER_AUTH_URL:-${NAS_CENTER_AUTH_URL:-https://mixer.nexusgen.net/auth}}"
+  write_kv_line "$dst" "NAS_AUTHD_CENTER_AUTH_URL" "${NAS_AUTHD_CENTER_AUTH_URL:-$center_auth_url}"
   write_kv_line "$dst" "NAS_AUTHD_V2_WEBAUTHN_RP_ID" "${NAS_AUTHD_V2_WEBAUTHN_RP_ID:-nas-fe.nexusgen.net}"
   write_kv_line "$dst" "NAS_AUTHD_V2_WEBAUTHN_RP_NAME" "$(quote_env_value "${NAS_AUTHD_V2_WEBAUTHN_RP_NAME:-NexusGen NAS}")"
   write_kv_line "$dst" "NAS_AUTHD_V2_WEBAUTHN_ORIGIN" "${NAS_AUTHD_V2_WEBAUTHN_ORIGIN:-https://nas-fe.nexusgen.net}"

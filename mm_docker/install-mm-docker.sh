@@ -595,6 +595,28 @@ prune_old_build_cache_best_effort() {
     || echo "[install-mm-docker][warn] docker build cache prune failed (non-fatal)" >&2
 }
 
+mm_docker_stack_running() {
+  local required=(
+    nas-mm-gateway
+    context-gate-module
+    core-meta-module
+    animal-pipeline-module
+    face-pipeline-module
+    video-pipeline-module
+    thumbnail-module
+    mm-index-module
+    text-index-module
+    memory-index-module
+  )
+  local name
+  for name in "${required[@]}"; do
+    if ! docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null | grep -qx true; then
+      return 1
+    fi
+  done
+  return 0
+}
+
 # Build-time Go proxy settings for module images.
 GOPROXY_VALUE="${GOPROXY:-https://proxy.golang.org,direct}"
 GOSUMDB_VALUE="${GOSUMDB:-sum.golang.org}"
@@ -1528,8 +1550,14 @@ if systemctl is-active --quiet nas-root.service 2>/dev/null; then
     systemctl restart nas-mm-docker.service && service_apply_ok=1 \
       || echo "[install-mm-docker][warn] nas-mm-docker restart failed (fix nas-root/socket then: systemctl restart nas-mm-docker.service)" >&2
   elif systemctl is-active --quiet nas-mm-docker.service 2>/dev/null; then
-    echo "[install-mm-docker] no MM image/config changes detected; keeping nas-mm-docker running"
-    service_apply_ok=1
+    if mm_docker_stack_running; then
+      echo "[install-mm-docker] no MM image/config changes detected; keeping nas-mm-docker running"
+      service_apply_ok=1
+    else
+      echo "[install-mm-docker] nas-mm-docker.service is active but containers are missing; restarting nas-mm-docker"
+      systemctl restart nas-mm-docker.service && service_apply_ok=1 \
+        || echo "[install-mm-docker][warn] nas-mm-docker restart failed (fix nas-root/socket then: systemctl restart nas-mm-docker.service)" >&2
+    fi
   else
     echo "[install-mm-docker] no MM image/config changes detected; starting nas-mm-docker"
     systemctl start nas-mm-docker.service && service_apply_ok=1 \

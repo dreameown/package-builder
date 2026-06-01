@@ -13,6 +13,7 @@ APPS_DIR="$BUNDLE_ROOT/apps"
 BIN_DIR="$BUNDLE_ROOT/bin"
 ETC_CONFIG_DIR="$BUNDLE_ROOT/etc_config"
 CONFIGS_DIR="$BUNDLE_ROOT/configs"
+DB_INIT_DIR="$BUNDLE_ROOT/db-init"
 
 INSTALL_ROOT="${INSTALL_ROOT:-/opt/nas-stack}"
 APP_ROOT="$INSTALL_ROOT/apps"
@@ -1131,7 +1132,6 @@ install_bundled_binaries() {
   fi
 
   extract_optional_package_bin "seaweedfs" "$DOWNLOADS_DIR/seaweedfs.tar.gz" "weed" "weed"
-  extract_optional_package_bin "qdrant" "$DOWNLOADS_DIR/qdrant.tar.gz" "qdrant" "qdrant"
   extract_optional_package_bin "nats" "$DOWNLOADS_DIR/nats.tar.gz" "nats-server" "nats-server"
   extract_optional_package_bin "frpc" "$DOWNLOADS_DIR/frpc.tar.gz" "frpc" "frpc"
 
@@ -1296,20 +1296,6 @@ EOF
 cleanup_legacy_docker_containers() {
   command -v docker >/dev/null 2>&1 || return 0
   local names=(
-    nas-mm-gateway
-    core-meta-module
-    context-gate-module
-    thumbnail-module
-    mm-index-module
-    text-index-module
-    memory-index-module
-    face-pipeline-module
-    face-model-service
-    animal-pipeline-module
-    animal-model-service
-    video-pipeline-module
-    doc-ocr-module
-    doc-postprocess-module
     nas-ai-gateway
     nas-ai-worker-cpu
     nas-ai-worker-gpu
@@ -1327,6 +1313,35 @@ cleanup_legacy_docker_containers() {
   if (( ${#existing[@]} > 0 )); then
     docker rm -f "${existing[@]}" >/dev/null 2>&1 || true
   fi
+}
+
+cleanup_orphaned_mm_docker_containers() {
+  command -v docker >/dev/null 2>&1 || return 0
+  local names=(
+    nas-mm-gateway
+    core-meta-module
+    context-gate-module
+    thumbnail-module
+    mm-index-module
+    text-index-module
+    memory-index-module
+    face-pipeline-module
+    face-model-service
+    animal-pipeline-module
+    animal-model-service
+    video-pipeline-module
+    doc-ocr-module
+    doc-postprocess-module
+  )
+  local name service_id container_id
+  for name in "${names[@]}"; do
+    container_id="$(docker ps -aq --filter "name=^/${name}$" | head -n1 || true)"
+    [[ -n "$container_id" ]] || continue
+    service_id="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.service" }}' "$container_id" 2>/dev/null || true)"
+    if [[ -z "$service_id" || "$service_id" == "<no value>" ]]; then
+      docker rm -f "$container_id" >/dev/null 2>&1 || true
+    fi
+  done
 }
 
 deploy_ai_module() {
@@ -1403,7 +1418,7 @@ deploy_ai_module() {
 deploy_nas_mm_docker_stack() {
   local src="$APPS_DIR/nas-mm-docker"
   log "deploying nas-mm-docker stack"
-  cleanup_legacy_docker_containers
+  cleanup_orphaned_mm_docker_containers
   if [[ ! -d "$src" ]]; then
     echo "[install][error] nas-mm-docker bundle dir not found: $src" >&2
     exit 1
@@ -1442,38 +1457,61 @@ deploy_index_runtime() {
 
 verify_nas_mm_docker_stack() {
   local unit="nas-mm-docker.service"
-  local container="thumbnail-module"
-  local sock="/run/nas/mm/thumbnail.sock"
+  local container sock sock_label label
 
   if ! systemctl is-active --quiet "$unit"; then
     echo "$unit is not active after install" >&2
     echo "check: systemctl status $unit --no-pager && journalctl -u $unit -n 200 --no-pager" >&2
     return 1
   fi
-  if ! docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null | grep -q '^true$'; then
-    echo "docker container $container is not running after install" >&2
-    echo "check: docker ps -a && journalctl -u nas-mm-docker -n 200 --no-pager" >&2
-    return 1
-  fi
-  if [[ ! -S "$sock" ]]; then
-    echo "$sock is not present after install" >&2
-    echo "check: docker logs $container && journalctl -u $unit -n 200 --no-pager" >&2
-    return 1
-  fi
-  if command -v curl >/dev/null 2>&1; then
-    local i
-    for i in $(seq 1 30); do
-      if curl --max-time 3 --silent --fail --unix-socket "$sock" http://localhost/health >/dev/null 2>&1; then
-        log "verified nas-mm Docker UDS service"
-        return 0
+
+  local checks=(
+    "thumbnail-module|/run/nas/mm/thumbnail.sock|thumbnail"
+    "memory-index-module|/run/nas/mm/memory-index.sock|memory-index"
+  )
+  local check
+  for check in "${checks[@]}"; do
+    container="${check%%|*}"
+    sock_label="${check#*|}"
+    sock="${sock_label%%|*}"
+    label="${sock_label##*|}"
+    if ! docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null | grep -q '^true$'; then
+      echo "docker container $container is not running after install" >&2
+      echo "check: docker ps -a && journalctl -u nas-mm-docker -n 200 --no-pager" >&2
+      return 1
+    fi
+    if [[ ! -S "$sock" ]]; then
+      echo "$sock is not present after install" >&2
+      echo "check: docker logs $container && journalctl -u $unit -n 200 --no-pager" >&2
+      return 1
+    fi
+    if command -v curl >/dev/null 2>&1; then
+      local i ok=0
+      for i in $(seq 1 30); do
+        if curl --max-time 3 --silent --fail --unix-socket "$sock" http://localhost/health >/dev/null 2>&1; then
+          ok=1
+          break
+        fi
+        sleep 1
+      done
+      if [[ "$ok" != "1" ]]; then
+        echo "$label UDS health check failed: $sock" >&2
+        echo "check: docker logs $container && journalctl -u $unit -n 200 --no-pager" >&2
+        return 1
       fi
-      sleep 1
-    done
-    echo "thumbnail-module UDS health check failed: $sock" >&2
-    echo "check: docker logs $container && journalctl -u $unit -n 200 --no-pager" >&2
-    return 1
+    fi
+    log "verified nas-mm Docker UDS service: $label"
+  done
+}
+
+verify_or_recover_nas_mm_docker_stack() {
+  if verify_nas_mm_docker_stack; then
+    return 0
   fi
-  log "verified nas-mm Docker UDS service"
+
+  warn "nas-mm Docker stack verification failed; restarting nas-mm-docker.service and retrying"
+  systemctl restart nas-mm-docker.service || return 1
+  verify_nas_mm_docker_stack
 }
 
 deploy_file_gateway_module() {
@@ -1701,6 +1739,10 @@ services:
       QDRANT__STORAGE__STORAGE_PATH: /qdrant/storage
       QDRANT__SERVICE__HOST: 0.0.0.0
       QDRANT__SERVICE__HTTP_PORT: "6333"
+    # Host-side services and install-time db-init scripts use local Qdrant.
+    # Keep it bound to loopback so it is not exposed on the LAN.
+    ports:
+      - "${NAS_QDRANT_HTTP_ADDR:-127.0.0.1:6333}:6333"
     volumes:
       - /var/lib/nas/qdrant:/qdrant/storage
       - /etc/nas:/etc/nas:ro
@@ -2040,7 +2082,11 @@ start_services() {
     warn "AI gateway socket not ready after 120s: $ai_gateway_sock"
     journalctl -u nas-ai-gateway.service -n 120 --no-pager || true
   fi
-  systemctl start nas-mm-docker.service
+  # nas-mm-docker.service is Type=oneshot + RemainAfterExit. A plain `start`
+  # is a no-op when systemd still thinks it is active, even if Docker containers
+  # were removed during an upgrade. Force ExecStart to run after dependency
+  # restarts so the compose stack is reconciled.
+  systemctl restart nas-mm-docker.service
   systemctl start nas-stack.target || true
 }
 
@@ -2067,6 +2113,99 @@ optimize_qdrant_after_install() {
   QDRANT_INDEX_WAIT_SECONDS="${QDRANT_INDEX_WAIT_SECONDS:-120}" \
   QDRANT_COLLECTION_WAIT_SECONDS="${QDRANT_COLLECTION_WAIT_SECONDS:-180}" \
     /usr/local/sbin/nas-optimize-qdrant-indexes || warn "Qdrant optimization failed (non-fatal)"
+}
+
+qdrant_install_url() {
+  if [[ -n "${NAS_QDRANT_URL:-}" ]]; then
+    printf '%s\n' "${NAS_QDRANT_URL%/}"
+    return 0
+  fi
+  local qdrant_addr="${NAS_QDRANT_HTTP_ADDR:-127.0.0.1:6333}"
+  printf 'http://%s\n' "$qdrant_addr"
+}
+
+wait_for_qdrant_after_start() {
+  local qdrant_url="$1"
+  local deadline=$((SECONDS + ${QDRANT_INIT_WAIT_SECONDS:-120}))
+  local curl_args=(-fsS --max-time 3)
+  if [[ -n "${NAS_QDRANT_API_KEY:-}" ]]; then
+    curl_args+=(-H "api-key: ${NAS_QDRANT_API_KEY}")
+  fi
+  while (( SECONDS <= deadline )); do
+    if curl "${curl_args[@]}" "${qdrant_url}/collections" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+qdrant_collection_exists() {
+  local qdrant_url="$1"
+  local collection="$2"
+  local curl_args=(-fsS --max-time 5)
+  if [[ -n "${NAS_QDRANT_API_KEY:-}" ]]; then
+    curl_args+=(-H "api-key: ${NAS_QDRANT_API_KEY}")
+  fi
+  curl "${curl_args[@]}" "${qdrant_url}/collections/${collection}" >/dev/null 2>&1
+}
+
+run_qdrant_db_init_after_start() {
+  if [[ ! -d "$DB_INIT_DIR" ]]; then
+    return 0
+  fi
+
+  if [[ -f /etc/nas/nas.env ]]; then
+    set -a
+    # shellcheck source=/dev/null
+    source /etc/nas/nas.env || true
+    set +a
+  fi
+
+  local qdrant_url prefix missing=0
+  qdrant_url="$(qdrant_install_url)"
+  prefix="${QDRANT_COLLECTION_PREFIX:-mmidx}"
+
+  if ! wait_for_qdrant_after_start "$qdrant_url"; then
+    warn "Qdrant not reachable at ${qdrant_url}; skip Qdrant collection init"
+    return 0
+  fi
+
+  local collection
+  for collection in \
+    "${prefix}_face" \
+    "${prefix}_object" \
+    "${prefix}_image_global" \
+    "${prefix}_text_summary" \
+    "${prefix}_text_chunk"; do
+    if ! qdrant_collection_exists "$qdrant_url" "$collection"; then
+      missing=1
+      break
+    fi
+  done
+
+  if [[ "$missing" != "1" ]]; then
+    log "Qdrant collections already exist; skip clean init"
+    return 0
+  fi
+
+  log "initializing missing Qdrant collections"
+  local mm_config="$MM_DOCKER_APP_ROOT/nas-mm-modules/mm-index-module/configs/config.json"
+  if [[ -x "$DB_INIT_DIR/mm-index/init-qdrant.sh" ]]; then
+    if [[ -f "$mm_config" ]]; then
+      QDRANT_URL="$qdrant_url" \
+        QDRANT_COLLECTION_PREFIX="$prefix" \
+        MM_INDEX_CONFIG_FILE="$mm_config" \
+        "$DB_INIT_DIR/mm-index/init-qdrant.sh"
+    else
+      warn "mm-index config missing at ${mm_config}; skip mm-index Qdrant init"
+    fi
+  fi
+  if [[ -x "$DB_INIT_DIR/text-index/init-qdrant.sh" ]]; then
+    QDRANT_URL="$qdrant_url" \
+      QDRANT_COLLECTION_PREFIX="$prefix" \
+      "$DB_INIT_DIR/text-index/init-qdrant.sh"
+  fi
 }
 
 restart_core_services_strict() {
@@ -2221,9 +2360,10 @@ main() {
   restart_core_services_strict
   restart_default_storaged_pool_units
   start_services
+  run_qdrant_db_init_after_start
   optimize_qdrant_after_install
   start_pm2_node_apps_best_effort || warn "pm2 node apps are not fully online after final retry"
-  verify_nas_mm_docker_stack || warn "nas-mm Docker stack verification failed after install"
+  verify_or_recover_nas_mm_docker_stack || warn "nas-mm Docker stack verification failed after install"
 
   log "done"
   log "service status: sudo nas-stackctl status"
