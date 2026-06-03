@@ -12,3 +12,9 @@ fi
 
 mkdir -p "$(dirname "$DB_PATH")"
 sqlite3 "$DB_PATH" < "$SCRIPT_DIR/schema.sql"
+
+if [[ -d "$SCRIPT_DIR/updates" ]]; then
+  while IFS= read -r update_sql; do
+    sqlite3 "$DB_PATH" < "$update_sql"
+  done < <(find "$SCRIPT_DIR/updates" -maxdepth 1 -type f -name '*.sql' | sort)
+fi

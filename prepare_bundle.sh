@@ -409,6 +409,41 @@ require_copy() {
   fi
 }
 
+prune_bundle_generated_artifacts() {
+  local bundle_root="$1"
+  local mm_modules_root="$bundle_root/apps/nas-mm-docker/nas-mm-modules"
+
+  log "prune generated artifacts that are not part of runtime contract"
+
+  if [[ -d "$mm_modules_root" ]]; then
+    # MM module Dockerfiles and systemd units execute bin/<module-name>. Root-level
+    # executables are stale local build outputs copied with the source contexts.
+    find "$mm_modules_root" \
+      -mindepth 2 \
+      -maxdepth 2 \
+      -type f \
+      -perm -111 \
+      ! -path '*/bin/*' \
+      -delete
+  fi
+
+  find "$bundle_root" \
+    \( -name '.DS_Store' -o -name '._*' \) \
+    -delete >/dev/null 2>&1 || true
+
+  find "$bundle_root" \
+    -type d \
+    \( -name '__pycache__' -o -name '.pytest_cache' \) \
+    -prune \
+    -exec rm -rf {} + >/dev/null 2>&1 || true
+
+  find "$bundle_root/apps" \
+    -path '*/dist/*' \
+    -type f \
+    \( -name '*.js.map' -o -name '*.d.ts' -o -name '*.d.ts.map' \) \
+    -delete >/dev/null 2>&1 || true
+}
+
 patch_ai_systemd_for_dev() {
   local dir="$1"
   python3 - "$dir" <<'PY'
@@ -760,7 +795,7 @@ for arch in $TARGET_ARCHS; do
   install -m 0755 "$client_agent_src" "$BUNDLE_DIR/bin/nas-client-agent-$TARGET_OS-$arch"
 done
 arch_primary="$(echo "$TARGET_ARCHS" | awk '{print $1}')"
-install -m 0755 "$BUNDLE_DIR/bin/nas-client-agent-$TARGET_OS-$arch_primary" "$BUNDLE_DIR/bin/nas-client-agent"
+ln -sfn "nas-client-agent-$TARGET_OS-$arch_primary" "$BUNDLE_DIR/bin/nas-client-agent"
 
 for arch in $TARGET_ARCHS; do
   [[ -x "$BUNDLE_DIR/bin/nas-root-linux-$arch" ]] || {
@@ -906,6 +941,22 @@ fi
 
 log "skip legacy nas-index-system host runtime packaging; index runtime is MM Docker/UDS only"
 
+log "prepare sensenova-u1 runtime"
+mkdir -p "$BUNDLE_DIR/apps/sensenova-u1-runtime"
+require_copy "$ROOT_DIR/server-data-service/sensenova-u1-runtime/." "$BUNDLE_DIR/apps/sensenova-u1-runtime/"
+mkdir -p "$BUNDLE_DIR/apps/sensenova-u1-runtime/ai-runtimes/images"
+require_copy "$ROOT_DIR/server-data-service/ai-runtimes/images/." "$BUNDLE_DIR/apps/sensenova-u1-runtime/ai-runtimes/images/"
+if [[ -d "$BUILD_DIR/downloads/docker-images" ]]; then
+  safe_copy "$BUILD_DIR/downloads/docker-images/" "$BUNDLE_DIR/apps/sensenova-u1-runtime/images/"
+fi
+chmod +x "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/start-runtime.sh" \
+  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/stop-runtime.sh" \
+  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/install-systemd.sh" \
+  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/prepare-runtime-images.sh" \
+  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/build-runtime-images.sh" \
+  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/install-app.sh" \
+  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/uninstall-app.sh"
+
 log "prepare nas-mm docker stack"
 mkdir -p "$BUNDLE_DIR/apps/nas-mm-docker"
 require_copy "$BUILD_DIR/mm_docker/install-mm-docker.sh" "$BUNDLE_DIR/apps/nas-mm-docker/"
@@ -1032,6 +1083,10 @@ if [[ -f "$BUILD_DIR/scripts/nas-storage-maintenance.sh" ]]; then
   cp "$BUILD_DIR/scripts/nas-storage-maintenance.sh" "$BUNDLE_DIR/scripts/nas-storage-maintenance.sh"
   chmod +x "$BUNDLE_DIR/scripts/nas-storage-maintenance.sh"
 fi
+if [[ -f "$BUILD_DIR/scripts/nas-workspace-cleanup.sh" ]]; then
+  cp "$BUILD_DIR/scripts/nas-workspace-cleanup.sh" "$BUNDLE_DIR/scripts/nas-workspace-cleanup.sh"
+  chmod +x "$BUNDLE_DIR/scripts/nas-workspace-cleanup.sh"
+fi
 if [[ -f "$BUILD_DIR/scripts/install-safe-shutdown-guard.sh" ]]; then
   cp "$BUILD_DIR/scripts/install-safe-shutdown-guard.sh" "$BUNDLE_DIR/scripts/install-safe-shutdown-guard.sh"
   chmod +x "$BUNDLE_DIR/scripts/install-safe-shutdown-guard.sh"
@@ -1089,11 +1144,8 @@ cat > "$BUNDLE_DIR/README.md" <<'EOF'
 Third-party archives were vendored at bundle build time (see repo `build_package/urls.pinned.env` and `downloads/` staging).
 EOF
 
-# Final cleanup in bundle dir (best-effort).
-if command -v find >/dev/null 2>&1; then
-  find "$BUNDLE_DIR" -name '.DS_Store' -delete >/dev/null 2>&1 || true
-  find "$BUNDLE_DIR" -name '._*' -delete >/dev/null 2>&1 || true
-fi
+# Final cleanup in bundle dir.
+prune_bundle_generated_artifacts "$BUNDLE_DIR"
 
 # Archive with excludes (GNU tar and bsdtar compatible).
 tar -C "$OUT_DIR" -czf "$OUT_DIR/${BUNDLE_NAME}.tar.gz" \

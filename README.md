@@ -113,6 +113,7 @@ sudo bash install.sh
   - `nas-storage-maintenance.timer`：每周低峰期执行 SeaweedFS `volume.vacuum`，并按 `NAS_ZFS_SCRUB_INTERVAL_DAYS` 对关联 ZFS pool 发起 scrub。
   - `nas-index-maintenance.timer`：索引/向量库维护。
   - `nas-system-snapshot.timer`：系统诊断快照采样。
+  - `nas-workspace-cleanup.timer`：每天清理 `NAS_DOCKER_WORKSPACE_ROOT` 下超过 `NAS_WORKSPACE_CLEANUP_TTL_SECONDS` 的 Agent workspace、附件和生成文件；`NAS_WORKSPACE_CLEANUP_MODE=0` 可关闭，`1` 为过期清理。
 
 ### SeaweedFS + ZFS 生产默认
 

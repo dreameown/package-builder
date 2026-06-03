@@ -17,7 +17,9 @@ DB_INIT_DIR="$BUNDLE_ROOT/db-init"
 
 INSTALL_ROOT="${INSTALL_ROOT:-/opt/nas-stack}"
 APP_ROOT="$INSTALL_ROOT/apps"
+APP_INSTALLER_ROOT="$INSTALL_ROOT/app-installers"
 AI_APP_ROOT="$APP_ROOT/ai-system"
+SENSENOVA_U1_INSTALLER_ROOT="$APP_INSTALLER_ROOT/sensenova-u1-runtime"
 MM_DOCKER_APP_ROOT="$APP_ROOT/nas-mm-docker"
 AGENT_TOOLS_APP_ROOT="$APP_ROOT/agent-tools-system"
 FILE_GATEWAY_APP_ROOT="$APP_ROOT/file-gateway"
@@ -109,6 +111,11 @@ else
   # shellcheck source=scripts/nas-path-defaults.sh
   source "$BUNDLE_ROOT/scripts/nas-path-defaults.sh"
 fi
+NAS_DEFAULT_AGENT_RUNTIME_HOME="${NAS_DEFAULT_AGENT_RUNTIME_HOME:-${NAS_DEFAULT_DOCKER_WORKSPACE_ROOT}/intelligent-agent}"
+NAS_DEFAULT_AGENT_WORKSPACE_DIR="${NAS_DEFAULT_AGENT_WORKSPACE_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/workspaces}"
+NAS_DEFAULT_AGENT_ATTACHMENT_DIR="${NAS_DEFAULT_AGENT_ATTACHMENT_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/attachments}"
+NAS_DEFAULT_AGENT_GENERATED_DIR="${NAS_DEFAULT_AGENT_GENERATED_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/generated}"
+NAS_DEFAULT_AGENT_TOOLS_HOME="${NAS_DEFAULT_AGENT_TOOLS_HOME:-${NAS_DEFAULT_DOCKER_WORKSPACE_ROOT}/agent-tools-system}"
 
 # Auto-detect profile when --profile not explicitly provided.
 # This prevents dev bundles from accidentally installing as full (docker required).
@@ -214,6 +221,15 @@ EOF
     fi
   }
 
+  set_env_key_if_legacy_value() {
+    local key="$1" legacy_value="$2" value="$3"
+    local current
+    current="$(grep -E "^${key}=" "$env_file" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+    if [[ "$current" == "$legacy_value" ]]; then
+      set_env_key "$key" "$value"
+    fi
+  }
+
   set_env_key NAS_CONFIG_DIR /etc/nas
   set_env_key NAS_SECRETS_DIR /secret
   set_env_key NAS_STATE_DIR /var/lib/nas
@@ -222,6 +238,7 @@ EOF
   set_env_key NAS_IDENTITY_ROOT /var/lib/nas/identity
   set_env_key NAS_INIT_ROOT /var/lib/nas-init
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
+  set_env_key NAS_SOURCE_PROFILE "$SOURCE_PROFILE"
   set_env_key NAS_STORAGED_CONFIG_PATH /etc/nas/nas_storaged.json
   set_env_key_if_missing NAS_NATS_URL nats://127.0.0.1:4222
   set_env_key_if_missing NAS_NATS_LISTEN_ADDR 127.0.0.1:4222
@@ -259,17 +276,42 @@ EOF
     echo "NAS_SEAWEEDFS_VACUUM_THRESHOLD=0.30" >> "$env_file"
   fi
   if ! grep -q '^NEXUSGEN_AGENT_HOME=' "$env_file" 2>/dev/null; then
-    echo "NEXUSGEN_AGENT_HOME=${NAS_STATE_DIR:-/var/lib/nas}/intelligent-agent" >> "$env_file"
+    echo "NEXUSGEN_AGENT_HOME=${NAS_DEFAULT_AGENT_RUNTIME_HOME}" >> "$env_file"
   fi
   if ! grep -q '^NEXUSGEN_AGENT_WORKSPACE_DIR=' "$env_file" 2>/dev/null; then
-    echo "NEXUSGEN_AGENT_WORKSPACE_DIR=${NAS_STATE_DIR:-/var/lib/nas}/intelligent-agent/workspaces" >> "$env_file"
+    echo "NEXUSGEN_AGENT_WORKSPACE_DIR=${NAS_DEFAULT_AGENT_WORKSPACE_DIR}" >> "$env_file"
   fi
   if ! grep -q '^NEXUSGEN_AGENT_ATTACHMENT_DIR=' "$env_file" 2>/dev/null; then
-    echo "NEXUSGEN_AGENT_ATTACHMENT_DIR=${NAS_STATE_DIR:-/var/lib/nas}/intelligent-agent/attachments" >> "$env_file"
+    echo "NEXUSGEN_AGENT_ATTACHMENT_DIR=${NAS_DEFAULT_AGENT_ATTACHMENT_DIR}" >> "$env_file"
+  fi
+  if ! grep -q '^NEXUSGEN_GENERATED_DIR=' "$env_file" 2>/dev/null; then
+    echo "NEXUSGEN_GENERATED_DIR=${NAS_DEFAULT_AGENT_GENERATED_DIR}" >> "$env_file"
+  fi
+  if ! grep -q '^NAS_WEB_GENERATED_DIR=' "$env_file" 2>/dev/null; then
+    echo "NAS_WEB_GENERATED_DIR=${NAS_DEFAULT_AGENT_GENERATED_DIR}" >> "$env_file"
+  fi
+  if ! grep -q '^PPTX_OUTPUT_DIR=' "$env_file" 2>/dev/null; then
+    echo "PPTX_OUTPUT_DIR=${NAS_DEFAULT_AGENT_GENERATED_DIR}" >> "$env_file"
+  fi
+  if ! grep -q '^DOCX_OUTPUT_DIR=' "$env_file" 2>/dev/null; then
+    echo "DOCX_OUTPUT_DIR=${NAS_DEFAULT_AGENT_GENERATED_DIR}" >> "$env_file"
+  fi
+  if ! grep -q '^EXCEL_OUTPUT_DIR=' "$env_file" 2>/dev/null; then
+    echo "EXCEL_OUTPUT_DIR=${NAS_DEFAULT_AGENT_GENERATED_DIR}" >> "$env_file"
+  fi
+  if ! grep -q '^NAS_WORKSPACE_CLEANUP_MODE=' "$env_file" 2>/dev/null; then
+    echo "NAS_WORKSPACE_CLEANUP_MODE=1" >> "$env_file"
+  fi
+  if ! grep -q '^NAS_WORKSPACE_CLEANUP_TTL_SECONDS=' "$env_file" 2>/dev/null; then
+    echo "NAS_WORKSPACE_CLEANUP_TTL_SECONDS=86400" >> "$env_file"
   fi
   if ! grep -q '^AGENT_TOOLS_HOME=' "$env_file" 2>/dev/null; then
-    echo "AGENT_TOOLS_HOME=${NAS_STATE_DIR:-/var/lib/nas}/agent-tools-system" >> "$env_file"
+    echo "AGENT_TOOLS_HOME=${NAS_DEFAULT_AGENT_TOOLS_HOME}" >> "$env_file"
   fi
+  set_env_key_if_legacy_value NEXUSGEN_AGENT_HOME /var/lib/nas/intelligent-agent "$NAS_DEFAULT_AGENT_RUNTIME_HOME"
+  set_env_key_if_legacy_value NEXUSGEN_AGENT_WORKSPACE_DIR /var/lib/nas/intelligent-agent/workspaces "$NAS_DEFAULT_AGENT_WORKSPACE_DIR"
+  set_env_key_if_legacy_value NEXUSGEN_AGENT_ATTACHMENT_DIR /var/lib/nas/intelligent-agent/attachments "$NAS_DEFAULT_AGENT_ATTACHMENT_DIR"
+  set_env_key_if_legacy_value AGENT_TOOLS_HOME /var/lib/nas/agent-tools-system "$NAS_DEFAULT_AGENT_TOOLS_HOME"
   if ! grep -q '^AGENT_TOOLS_SOCKET_PATH=' "$env_file" 2>/dev/null; then
     echo "AGENT_TOOLS_SOCKET_PATH=${NAS_RUN_DIR:-/run/nas}/agent-tools-system/agent.sock" >> "$env_file"
   fi
@@ -344,10 +386,11 @@ EOF
     "${NAS_IDENTITY_ROOT}" \
     "${NAS_INIT_ROOT}" \
     "${NAS_THUMBNAIL_CACHE_DIR:-${NAS_STATE_DIR}/mm-index/thumbnails}" \
-    "${NEXUSGEN_AGENT_HOME:-${NAS_STATE_DIR}/intelligent-agent}" \
-    "${NEXUSGEN_AGENT_WORKSPACE_DIR:-${NAS_STATE_DIR}/intelligent-agent/workspaces}" \
-    "${NEXUSGEN_AGENT_ATTACHMENT_DIR:-${NAS_STATE_DIR}/intelligent-agent/attachments}" \
-    "${AGENT_TOOLS_HOME:-${NAS_STATE_DIR}/agent-tools-system}" \
+    "${NEXUSGEN_AGENT_HOME:-$NAS_DEFAULT_AGENT_RUNTIME_HOME}" \
+    "${NEXUSGEN_AGENT_WORKSPACE_DIR:-$NAS_DEFAULT_AGENT_WORKSPACE_DIR}" \
+    "${NEXUSGEN_AGENT_ATTACHMENT_DIR:-$NAS_DEFAULT_AGENT_ATTACHMENT_DIR}" \
+    "${NEXUSGEN_GENERATED_DIR:-$NAS_DEFAULT_AGENT_GENERATED_DIR}" \
+    "${AGENT_TOOLS_HOME:-$NAS_DEFAULT_AGENT_TOOLS_HOME}" \
     "$(dirname "${AGENT_TOOLS_SOCKET_PATH:-${NAS_RUN_DIR}/agent-tools-system/agent.sock}")" \
     "$(dirname "${AI_GATEWAY_UNIX_SOCKET:-${NAS_RUN_DIR}/ai-gateway.sock}")"
 
@@ -504,6 +547,11 @@ install_index_maintenance_tools() {
     install -m 0755 "$src" /usr/local/sbin/nas-run-index-maintenance
     log "installed index maintenance runner: /usr/local/sbin/nas-run-index-maintenance"
   fi
+  src="$BUNDLE_ROOT/scripts/repair-memory-index-schema.sh"
+  if [[ -f "$src" ]]; then
+    install -m 0755 "$src" /usr/local/sbin/nas-repair-memory-index-schema
+    log "installed memory-index schema repair tool: /usr/local/sbin/nas-repair-memory-index-schema"
+  fi
 
   cat > /etc/systemd/system/nas-index-maintenance.service <<'EOF'
 [Unit]
@@ -602,6 +650,44 @@ Description=Run NAS storage maintenance weekly
 [Timer]
 OnCalendar=Sun *-*-* 04:20:00
 RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+install_workspace_cleanup_tools() {
+  local src="$BUNDLE_ROOT/scripts/nas-workspace-cleanup.sh"
+  if [[ ! -f "$src" ]]; then
+    warn "missing workspace cleanup runner: $src"
+    return 0
+  fi
+
+  install -m 0755 "$src" /usr/local/sbin/nas-workspace-cleanup
+  log "installed workspace cleanup runner: /usr/local/sbin/nas-workspace-cleanup"
+
+  cat > /etc/systemd/system/nas-workspace-cleanup.service <<'EOF'
+[Unit]
+Description=NAS agent workspace cleanup
+After=local-fs.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/nas/nas.env
+ExecStart=/usr/local/sbin/nas-workspace-cleanup
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+EOF
+
+  cat > /etc/systemd/system/nas-workspace-cleanup.timer <<'EOF'
+[Unit]
+Description=Run NAS agent workspace cleanup daily
+
+[Timer]
+OnCalendar=*-*-* 04:50:00
+RandomizedDelaySec=45m
 Persistent=true
 
 [Install]
@@ -728,7 +814,8 @@ install_base_dependencies() {
   # python3: required by ai-system/scripts/ai-module-common.sh (compose ps JSON checks; optional remote-config JSON)
   # systemd-sysv (or systemd): required for systemd units/timers.
   # ffmpeg: required by playback-control-module and some MM flows
-  apt-get install -y curl wget ca-certificates gnupg lsb-release jq tar xz-utils unzip avahi-daemon avahi-utils build-essential apt-transport-https python3 ffmpeg systemd-sysv || apt-get install -y curl wget ca-certificates gnupg lsb-release jq tar xz-utils unzip avahi-daemon avahi-utils build-essential apt-transport-https python3 ffmpeg systemd
+  # sqlite3: required by db-init and module schema repair scripts.
+  apt-get install -y curl wget ca-certificates gnupg lsb-release jq tar xz-utils unzip avahi-daemon avahi-utils build-essential apt-transport-https python3 ffmpeg sqlite3 systemd-sysv || apt-get install -y curl wget ca-certificates gnupg lsb-release jq tar xz-utils unzip avahi-daemon avahi-utils build-essential apt-transport-https python3 ffmpeg sqlite3 systemd
 
   # Kernel headers are needed for some drivers/filesystems (e.g. ZFS DKMS or vendor drivers).
   # On minimal Debian images, headers package may not exist for the running kernel; do not fail install.
@@ -1089,6 +1176,21 @@ validate_bundle_layout() {
   must_exist "$APPS_DIR/agent-tools-system/package-lock.json"
   must_exist "$APPS_DIR/agent-tools-system/dist/index.js"
 
+  must_exist "$APPS_DIR/sensenova-u1-runtime/docker-compose.yml"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/Dockerfile.rocm"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/start-runtime.sh"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/stop-runtime.sh"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/install-systemd.sh"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/install-app.sh"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/uninstall-app.sh"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/prepare-runtime-images.sh"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/build-runtime-images.sh"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/deploy/systemd/nas-sensenova-u1-runtime.service"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/manifests/app-store.json"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/manifests/model-requirements.json"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/manifests/agent-capabilities.json"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/images/runtime-images.json"
+
   must_exist "$APPS_DIR/file-gateway/bin"
   must_exist "$APPS_DIR/file-gateway/config/config.json"
   must_exist "$APPS_DIR/file-gateway/deploy/systemd/nas-file-gateway.service"
@@ -1263,7 +1365,7 @@ install_agent_tools_system_once() {
 NAS_SERVICE_REGISTRY_SOCKET=${NAS_SERVICE_REGISTRY_SOCKET:-${NAS_RUN_DIR:-/run/nas}/service-registry.sock}
 AGENT_TOOLS_SERVICE_NAME=${AGENT_TOOLS_SERVICE_NAME:-agent-tools}
 AGENT_TOOLS_SOCKET_PATH=${AGENT_TOOLS_SOCKET_PATH:-${NAS_RUN_DIR:-/run/nas}/agent-tools-system/agent.sock}
-AGENT_TOOLS_HOME=${AGENT_TOOLS_HOME:-${NAS_STATE_DIR:-/var/lib/nas}/agent-tools-system}
+AGENT_TOOLS_HOME=${AGENT_TOOLS_HOME:-$NAS_DEFAULT_AGENT_TOOLS_HOME}
 NEXUSGEN_FILE_GATEWAY_BASE_URL=${NEXUSGEN_FILE_GATEWAY_BASE_URL:-http+unix://${NAS_RUN_DIR:-/run/nas}/file-gateway.sock:/api/fs}
 EOF
 
@@ -1415,6 +1517,22 @@ deploy_ai_module() {
   AI_INSTALL_ROOT="$AI_APP_ROOT" AI_ENABLE_DOCKER_RUNTIME="$ai_docker_runtime" "$AI_APP_ROOT/scripts/install-systemd.sh"
 }
 
+install_sensenova_u1_app_installer() {
+  local src="$APPS_DIR/sensenova-u1-runtime"
+  log "installing sensenova-u1 app installer"
+  rm -rf "$SENSENOVA_U1_INSTALLER_ROOT"
+  mkdir -p "$SENSENOVA_U1_INSTALLER_ROOT"
+  cp -R "$src/." "$SENSENOVA_U1_INSTALLER_ROOT/"
+  chmod +x "$SENSENOVA_U1_INSTALLER_ROOT/scripts/start-runtime.sh" \
+    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/stop-runtime.sh" \
+    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/install-systemd.sh" \
+    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/prepare-runtime-images.sh" \
+    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/build-runtime-images.sh" \
+    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/install-app.sh" \
+    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/uninstall-app.sh"
+  log "sensenova-u1 app installer staged at $SENSENOVA_U1_INSTALLER_ROOT"
+}
+
 deploy_nas_mm_docker_stack() {
   local src="$APPS_DIR/nas-mm-docker"
   log "deploying nas-mm-docker stack"
@@ -1512,6 +1630,21 @@ verify_or_recover_nas_mm_docker_stack() {
   warn "nas-mm Docker stack verification failed; restarting nas-mm-docker.service and retrying"
   systemctl restart nas-mm-docker.service || return 1
   verify_nas_mm_docker_stack
+}
+
+repair_memory_index_schema_after_mm_deploy() {
+  local repair_script="$BUNDLE_ROOT/scripts/repair-memory-index-schema.sh"
+  local db_path="${MEMORY_INDEX_DB_PATH:-/var/lib/nas/memory-index/memory-index.db}"
+  if [[ ! -f "$repair_script" ]]; then
+    warn "memory-index schema repair script missing; skip"
+    return 0
+  fi
+  if [[ ! -f "$db_path" ]]; then
+    log "memory-index database not found; skip schema repair: $db_path"
+    return 0
+  fi
+  log "repairing memory-index SQLite schema if needed"
+  bash "$repair_script" --db "$db_path" --service nas-mm-docker.service || warn "memory-index schema repair failed"
 }
 
 deploy_file_gateway_module() {
@@ -1983,6 +2116,7 @@ EOF
   [[ -f /etc/systemd/system/nas-index-maintenance.timer ]] && systemctl enable nas-index-maintenance.timer || true
   [[ -f /etc/systemd/system/nas-system-snapshot.timer ]] && systemctl enable nas-system-snapshot.timer || true
   [[ -f /etc/systemd/system/nas-storage-maintenance.timer ]] && systemctl enable nas-storage-maintenance.timer || true
+  [[ -f /etc/systemd/system/nas-workspace-cleanup.timer ]] && systemctl enable nas-workspace-cleanup.timer || true
 
   # AI systemd units are installed by apps/ai-system/scripts/install-systemd.sh during deploy_ai_module().
   # Keep nas-stack target minimal here; enable AI units explicitly when present.
@@ -2338,6 +2472,7 @@ main() {
   install_index_maintenance_tools
   install_system_snapshot_tools
   install_storage_maintenance_tools
+  install_workspace_cleanup_tools
   init_tank_layout_best_effort
   install_bundled_binaries
   install_etc_configs
@@ -2348,6 +2483,7 @@ main() {
   deploy_node_apps
   deploy_nexusgen_client_web
   deploy_ai_module
+  install_sensenova_u1_app_installer
   install_bundled_ai_model_artifacts
   # Install core systemd units before MM deploy scripts so nas-root.service exists and
   # nas-mm-docker.service can safely reference it; MM install no longer hard-restarts before nas-root is up.
@@ -2355,6 +2491,7 @@ main() {
   install_agent_tools_system_once
   install_safe_shutdown_guard
   deploy_index_runtime
+  repair_memory_index_schema_after_mm_deploy
   deploy_file_gateway_module
   deploy_playback_control_module
   restart_core_services_strict
