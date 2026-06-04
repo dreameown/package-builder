@@ -955,6 +955,7 @@ chmod +x "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/start-runtime.sh" \
   "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/prepare-runtime-images.sh" \
   "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/build-runtime-images.sh" \
   "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/install-app.sh" \
+  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/continue-install.sh" \
   "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/uninstall-app.sh"
 
 log "prepare nas-mm docker stack"
@@ -1115,6 +1116,19 @@ if [[ -f "$BUILD_DIR/scripts/run-index-maintenance.sh" ]]; then
   cp "$BUILD_DIR/scripts/run-index-maintenance.sh" "$BUNDLE_DIR/scripts/run-index-maintenance.sh"
   chmod +x "$BUNDLE_DIR/scripts/run-index-maintenance.sh"
 fi
+for file_protocol_script in \
+  install-file-protocols-stack.sh \
+  uninstall-file-protocols-stack.sh \
+  test-file-protocols-stack.sh \
+  backup_nas_state.sh \
+  restore_nas_state.sh; do
+  if [[ -f "$ROOT_DIR/nas_all_in_one/scripts/$file_protocol_script" ]]; then
+    cp "$ROOT_DIR/nas_all_in_one/scripts/$file_protocol_script" "$BUNDLE_DIR/scripts/$file_protocol_script"
+    chmod +x "$BUNDLE_DIR/scripts/$file_protocol_script"
+  else
+    warn "skip missing file protocols script: $file_protocol_script"
+  fi
+done
 
 log "copy /etc template configs"
 safe_copy "$BUILD_DIR/etc_config/." "$BUNDLE_DIR/etc_config/"

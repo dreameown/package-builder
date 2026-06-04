@@ -1182,6 +1182,7 @@ validate_bundle_layout() {
   must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/stop-runtime.sh"
   must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/install-systemd.sh"
   must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/install-app.sh"
+  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/continue-install.sh"
   must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/uninstall-app.sh"
   must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/prepare-runtime-images.sh"
   must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/build-runtime-images.sh"
@@ -1529,6 +1530,7 @@ install_sensenova_u1_app_installer() {
     "$SENSENOVA_U1_INSTALLER_ROOT/scripts/prepare-runtime-images.sh" \
     "$SENSENOVA_U1_INSTALLER_ROOT/scripts/build-runtime-images.sh" \
     "$SENSENOVA_U1_INSTALLER_ROOT/scripts/install-app.sh" \
+    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/continue-install.sh" \
     "$SENSENOVA_U1_INSTALLER_ROOT/scripts/uninstall-app.sh"
   log "sensenova-u1 app installer staged at $SENSENOVA_U1_INSTALLER_ROOT"
 }
@@ -2224,6 +2226,18 @@ start_services() {
   systemctl start nas-stack.target || true
 }
 
+install_file_protocols_stack_best_effort() {
+  local script="$SCRIPT_DIR/install-file-protocols-stack.sh"
+  if [[ ! -f "$script" ]]; then
+    warn "file protocols stack installer not found in bundle; skip"
+    return 0
+  fi
+
+  chmod +x "$script" 2>/dev/null || true
+  log "installing file protocols stack (idempotent, keep existing configs/data)"
+  NAS_OFFLINE_DIR="$BUNDLE_ROOT" bash "$script" || warn "file protocols stack install failed (non-fatal)"
+}
+
 optimize_qdrant_after_install() {
   if [[ ! -x /usr/local/sbin/nas-optimize-qdrant-indexes ]]; then
     return 0
@@ -2497,6 +2511,7 @@ main() {
   restart_core_services_strict
   restart_default_storaged_pool_units
   start_services
+  install_file_protocols_stack_best_effort
   run_qdrant_db_init_after_start
   optimize_qdrant_after_install
   start_pm2_node_apps_best_effort || warn "pm2 node apps are not fully online after final retry"
