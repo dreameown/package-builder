@@ -19,11 +19,13 @@ INSTALL_ROOT="${INSTALL_ROOT:-/opt/nas-stack}"
 APP_ROOT="$INSTALL_ROOT/apps"
 APP_INSTALLER_ROOT="$INSTALL_ROOT/app-installers"
 AI_APP_ROOT="$APP_ROOT/ai-system"
-SENSENOVA_U1_INSTALLER_ROOT="$APP_INSTALLER_ROOT/sensenova-u1-runtime"
 MM_DOCKER_APP_ROOT="$APP_ROOT/nas-mm-docker"
 AGENT_TOOLS_APP_ROOT="$APP_ROOT/agent-tools-system"
 FILE_GATEWAY_APP_ROOT="$APP_ROOT/file-gateway"
 PLAYBACK_APP_ROOT="$APP_ROOT/playback-control"
+REMOTE_DISTRIBUTED_APP_INSTALLERS=(
+  "sensenova-u1-runtime"
+)
 DATA_ROOT="${DATA_ROOT:-/data}"
 SOURCE_PROFILE="${SOURCE_PROFILE:-cn}"
 # Install profile:
@@ -1176,22 +1178,6 @@ validate_bundle_layout() {
   must_exist "$APPS_DIR/agent-tools-system/package-lock.json"
   must_exist "$APPS_DIR/agent-tools-system/dist/index.js"
 
-  must_exist "$APPS_DIR/sensenova-u1-runtime/docker-compose.yml"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/Dockerfile.rocm"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/start-runtime.sh"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/stop-runtime.sh"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/install-systemd.sh"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/install-app.sh"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/continue-install.sh"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/uninstall-app.sh"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/prepare-runtime-images.sh"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/scripts/build-runtime-images.sh"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/deploy/systemd/nas-sensenova-u1-runtime.service"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/manifests/app-store.json"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/manifests/model-requirements.json"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/manifests/agent-capabilities.json"
-  must_exist "$APPS_DIR/sensenova-u1-runtime/images/runtime-images.json"
-
   must_exist "$APPS_DIR/file-gateway/bin"
   must_exist "$APPS_DIR/file-gateway/config/config.json"
   must_exist "$APPS_DIR/file-gateway/deploy/systemd/nas-file-gateway.service"
@@ -1518,21 +1504,23 @@ deploy_ai_module() {
   AI_INSTALL_ROOT="$AI_APP_ROOT" AI_ENABLE_DOCKER_RUNTIME="$ai_docker_runtime" "$AI_APP_ROOT/scripts/install-systemd.sh"
 }
 
-install_sensenova_u1_app_installer() {
-  local src="$APPS_DIR/sensenova-u1-runtime"
-  log "installing sensenova-u1 app installer"
-  rm -rf "$SENSENOVA_U1_INSTALLER_ROOT"
-  mkdir -p "$SENSENOVA_U1_INSTALLER_ROOT"
-  cp -R "$src/." "$SENSENOVA_U1_INSTALLER_ROOT/"
-  chmod +x "$SENSENOVA_U1_INSTALLER_ROOT/scripts/start-runtime.sh" \
-    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/stop-runtime.sh" \
-    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/install-systemd.sh" \
-    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/prepare-runtime-images.sh" \
-    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/build-runtime-images.sh" \
-    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/install-app.sh" \
-    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/continue-install.sh" \
-    "$SENSENOVA_U1_INSTALLER_ROOT/scripts/uninstall-app.sh"
-  log "sensenova-u1 app installer staged at $SENSENOVA_U1_INSTALLER_ROOT"
+cleanup_remote_distributed_app_installers() {
+  local installer_id target
+  mkdir -p "$APP_INSTALLER_ROOT"
+  for installer_id in "${REMOTE_DISTRIBUTED_APP_INSTALLERS[@]}"; do
+    [[ -n "$installer_id" ]] || continue
+    case "$installer_id" in
+      */*|*..*|"."|"")
+        warn "skip invalid remote-distributed installer id: $installer_id"
+        continue
+        ;;
+    esac
+    target="$APP_INSTALLER_ROOT/$installer_id"
+    if [[ -d "$target" ]]; then
+      log "removing legacy local app installer now distributed by app-store package: $installer_id"
+      rm -rf "$target"
+    fi
+  done
 }
 
 deploy_nas_mm_docker_stack() {
@@ -2497,7 +2485,7 @@ main() {
   deploy_node_apps
   deploy_nexusgen_client_web
   deploy_ai_module
-  install_sensenova_u1_app_installer
+  cleanup_remote_distributed_app_installers
   install_bundled_ai_model_artifacts
   # Install core systemd units before MM deploy scripts so nas-root.service exists and
   # nas-mm-docker.service can safely reference it; MM install no longer hard-restarts before nas-root is up.

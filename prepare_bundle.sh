@@ -941,22 +941,7 @@ fi
 
 log "skip legacy nas-index-system host runtime packaging; index runtime is MM Docker/UDS only"
 
-log "prepare sensenova-u1 runtime"
-mkdir -p "$BUNDLE_DIR/apps/sensenova-u1-runtime"
-require_copy "$ROOT_DIR/server-data-service/sensenova-u1-runtime/." "$BUNDLE_DIR/apps/sensenova-u1-runtime/"
-mkdir -p "$BUNDLE_DIR/apps/sensenova-u1-runtime/ai-runtimes/images"
-require_copy "$ROOT_DIR/server-data-service/ai-runtimes/images/." "$BUNDLE_DIR/apps/sensenova-u1-runtime/ai-runtimes/images/"
-if [[ -d "$BUILD_DIR/downloads/docker-images" ]]; then
-  safe_copy "$BUILD_DIR/downloads/docker-images/" "$BUNDLE_DIR/apps/sensenova-u1-runtime/images/"
-fi
-chmod +x "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/start-runtime.sh" \
-  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/stop-runtime.sh" \
-  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/install-systemd.sh" \
-  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/prepare-runtime-images.sh" \
-  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/build-runtime-images.sh" \
-  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/install-app.sh" \
-  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/continue-install.sh" \
-  "$BUNDLE_DIR/apps/sensenova-u1-runtime/scripts/uninstall-app.sh"
+log "skip sensenova-u1 runtime installer packaging; app-store distributes installerPackageUrl"
 
 log "prepare nas-mm docker stack"
 mkdir -p "$BUNDLE_DIR/apps/nas-mm-docker"
