@@ -232,6 +232,32 @@ EOF
     fi
   }
 
+  detect_host_timezone() {
+    local tz=""
+    if command -v timedatectl >/dev/null 2>&1; then
+      tz="$(timedatectl show -p Timezone --value 2>/dev/null | head -n 1 || true)"
+    fi
+    if [[ -z "$tz" && -L /etc/localtime ]]; then
+      local localtime_target
+      localtime_target="$(readlink /etc/localtime 2>/dev/null || true)"
+      case "$localtime_target" in
+        */zoneinfo/*) tz="${localtime_target#*/zoneinfo/}" ;;
+      esac
+    fi
+    if [[ -z "$tz" && -f /etc/timezone ]]; then
+      tz="$(head -n 1 /etc/timezone 2>/dev/null || true)"
+    fi
+    tz="$(printf '%s' "$tz" | tr -d '\r' | xargs)"
+    case "$tz" in
+      ""|*..*|/*|*[\;\&\|\>\<\`\\]*)
+        printf '%s\n' "Asia/Shanghai"
+        ;;
+      *)
+        printf '%s\n' "$tz"
+        ;;
+    esac
+  }
+
   set_env_key NAS_CONFIG_DIR /etc/nas
   set_env_key NAS_SECRETS_DIR /secret
   set_env_key NAS_STATE_DIR /var/lib/nas
@@ -241,6 +267,7 @@ EOF
   set_env_key NAS_INIT_ROOT /var/lib/nas-init
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
   set_env_key NAS_SOURCE_PROFILE "$SOURCE_PROFILE"
+  set_env_key_if_missing NAS_TIMEZONE "$(detect_host_timezone)"
   set_env_key NAS_STORAGED_CONFIG_PATH /etc/nas/nas_storaged.json
   set_env_key_if_missing NAS_NATS_URL nats://127.0.0.1:4222
   set_env_key_if_missing NAS_NATS_LISTEN_ADDR 127.0.0.1:4222
