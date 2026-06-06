@@ -290,6 +290,12 @@ restart_pm2_server() {
   export TMPDIR=/var/tmp
   export TMP=/var/tmp
   export TEMP=/var/tmp
+  if [[ -f /etc/nas/nas.env ]]; then
+    set -a
+    # shellcheck source=/dev/null
+    . /etc/nas/nas.env
+    set +a
+  fi
 
   if pm2 describe "$PM2_APP_NAME" >/dev/null 2>&1; then
     log "restarting PM2 app: $PM2_APP_NAME"

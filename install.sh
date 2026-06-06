@@ -258,6 +258,15 @@ EOF
     esac
   }
 
+  generate_nas_secret() {
+    if command -v openssl >/dev/null 2>&1; then
+      openssl rand -hex 32
+      return
+    fi
+    od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
+    printf '\n'
+  }
+
   set_env_key NAS_CONFIG_DIR /etc/nas
   set_env_key NAS_SECRETS_DIR /secret
   set_env_key NAS_STATE_DIR /var/lib/nas
@@ -268,6 +277,7 @@ EOF
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
   set_env_key NAS_SOURCE_PROFILE "$SOURCE_PROFILE"
   set_env_key_if_missing NAS_TIMEZONE "$(detect_host_timezone)"
+  set_env_key_if_missing GATEWAY_DEVICE_PROXY_SHARED_SECRET "$(generate_nas_secret)"
   set_env_key NAS_STORAGED_CONFIG_PATH /etc/nas/nas_storaged.json
   set_env_key_if_missing NAS_NATS_URL nats://127.0.0.1:4222
   set_env_key_if_missing NAS_NATS_LISTEN_ADDR 127.0.0.1:4222
