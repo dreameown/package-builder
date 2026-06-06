@@ -218,7 +218,9 @@ EOF
 
   set_env_key_if_missing() {
     local key="$1" value="$2"
-    if ! grep -q "^${key}=" "$env_file" 2>/dev/null; then
+    local current
+    current="$(grep -E "^${key}=" "$env_file" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+    if [[ -z "$current" ]]; then
       set_env_key "$key" "$value"
     fi
   }
