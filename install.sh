@@ -861,6 +861,40 @@ install_base_dependencies() {
   apt-get install -y "linux-headers-$(uname -r)" || warn "linux headers not installed for $(uname -r); continue"
 }
 
+install_jellyfin_ffmpeg() {
+  if [[ -x /usr/lib/jellyfin-ffmpeg/ffmpeg && -x /usr/lib/jellyfin-ffmpeg/ffprobe ]]; then
+    log "jellyfin ffmpeg already installed"
+    return 0
+  fi
+
+  local codename keyring list_file
+  codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")"
+  if [[ -z "$codename" ]]; then
+    echo "[install] cannot determine VERSION_CODENAME for Jellyfin ffmpeg repository" >&2
+    exit 1
+  fi
+
+  keyring="/etc/apt/keyrings/jellyfin.gpg"
+  list_file="/etc/apt/sources.list.d/jellyfin.list"
+  install -d -m 0755 /etc/apt/keyrings
+  if [[ ! -s "$keyring" ]]; then
+    curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key \
+      | gpg --dearmor --yes -o "$keyring"
+  fi
+
+  cat > "$list_file" <<EOF
+deb [arch=$(dpkg --print-architecture) signed-by=${keyring}] https://repo.jellyfin.org/debian ${codename} main
+EOF
+
+  apt-get update
+  apt-get install -y --no-install-recommends jellyfin-ffmpeg7
+
+  if [[ ! -x /usr/lib/jellyfin-ffmpeg/ffmpeg || ! -x /usr/lib/jellyfin-ffmpeg/ffprobe ]]; then
+    echo "[install] jellyfin-ffmpeg7 installed but expected binaries are missing under /usr/lib/jellyfin-ffmpeg" >&2
+    exit 1
+  fi
+}
+
 install_zfs_optional() {
   # ZFS is kernel-module dependent. On custom kernels (or unsupported distros),
   # zfsutils may install but zfs module/service can still fail at boot.
@@ -2493,6 +2527,7 @@ main() {
   validate_bundle_layout
   setup_apt_mirror_cn
   install_base_dependencies
+  install_jellyfin_ffmpeg
   install_zfs_optional
   install_nginx_static_81
   install_node_latest
