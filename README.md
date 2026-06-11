@@ -30,6 +30,7 @@ cp urls.example.env urls.env
 - `QDRANT_URL`
 - `NATS_URL`
 - `FRPC_URL`
+- `TRANSMISSION_SOURCE_URL`
 - `MM_YOLO_WEIGHTS_URL`
 - `MM_FACE_CASCADE_URL`
 - `INSIGHTFACE_BUFFALO_L_URL`
@@ -40,6 +41,7 @@ cp urls.example.env urls.env
 - `qdrant.tar.gz`
 - `nats.tar.gz`
 - `frpc.tar.gz`
+- `transmission-4.1.2.tar.xz`
 - `mm-yolo11n.pt`
 - `mm-face-cascade.xml`
 - `insightface-buffalo_l.zip`

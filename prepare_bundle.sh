@@ -132,6 +132,8 @@ MM_DOCKER_IMAGE_PLATFORM="${MM_DOCKER_IMAGE_PLATFORM:-linux/amd64}"
 MM_DOCKER_ALLOW_DOWNLOAD="${MM_DOCKER_ALLOW_DOWNLOAD:-1}"
 MM_DOCKER_FORCE_REBUILD_IMAGES="${MM_DOCKER_FORCE_REBUILD_IMAGES:-0}"
 MM_DOCKER_FORCE_REBUILD_ANIMAL_MODEL="${MM_DOCKER_FORCE_REBUILD_ANIMAL_MODEL:-0}"
+TRANSMISSION_SOURCE_VERSION="${TRANSMISSION_SOURCE_VERSION:-4.1.2}"
+TRANSMISSION_SOURCE_ARCHIVE="${TRANSMISSION_SOURCE_ARCHIVE:-transmission-${TRANSMISSION_SOURCE_VERSION}.tar.xz}"
 
 log() { echo "[prepare] $*"; }
 warn() { echo "[prepare][warn] $*" >&2; }
@@ -1036,6 +1038,7 @@ copy_local_or_download "seaweedfs" "$SEAWEEDFS_URL" "$BUNDLE_DIR/downloads/seawe
 copy_local_or_download "qdrant" "$QDRANT_URL" "$BUNDLE_DIR/downloads/qdrant.tar.gz" "${QDRANT_SHA256:-}"
 copy_local_or_download "nats" "$NATS_URL" "$BUNDLE_DIR/downloads/nats.tar.gz" "${NATS_SHA256:-}"
 copy_local_or_download "frpc" "$FRPC_URL" "$BUNDLE_DIR/downloads/frpc.tar.gz" "${FRPC_SHA256:-}"
+copy_local_or_download_file "$TRANSMISSION_SOURCE_ARCHIVE" "${TRANSMISSION_SOURCE_URL:-}" "$BUNDLE_DIR/downloads/$TRANSMISSION_SOURCE_ARCHIVE" "${TRANSMISSION_SOURCE_SHA256:-}"
 copy_local_or_download_file "mm-yolo11n.pt" "${MM_YOLO_WEIGHTS_URL:-}" "$BUNDLE_DIR/downloads/mm-yolo11n.pt" "${MM_YOLO_WEIGHTS_SHA256:-}"
 copy_local_or_download_file "mm-face-cascade.xml" "${MM_FACE_CASCADE_URL:-}" "$BUNDLE_DIR/downloads/mm-face-cascade.xml" "${MM_FACE_CASCADE_SHA256:-}"
 copy_local_or_download_file "insightface-buffalo_l.zip" "${INSIGHTFACE_BUFFALO_L_URL:-}" "$BUNDLE_DIR/downloads/insightface-buffalo_l.zip" "${INSIGHTFACE_BUFFALO_L_SHA256:-}"
@@ -1060,6 +1063,10 @@ fi
 if [[ -f "$BUILD_DIR/scripts/nas-error-log-wrapper.py" ]]; then
   cp "$BUILD_DIR/scripts/nas-error-log-wrapper.py" "$BUNDLE_DIR/scripts/nas-error-log-wrapper.py"
   chmod +x "$BUNDLE_DIR/scripts/nas-error-log-wrapper.py"
+fi
+if [[ -f "$BUILD_DIR/scripts/install-download-gateway.sh" ]]; then
+  cp "$BUILD_DIR/scripts/install-download-gateway.sh" "$BUNDLE_DIR/scripts/install-download-gateway.sh"
+  chmod +x "$BUNDLE_DIR/scripts/install-download-gateway.sh"
 fi
 if [[ -f "$BUILD_DIR/scripts/nas-system-snapshot.sh" ]]; then
   cp "$BUILD_DIR/scripts/nas-system-snapshot.sh" "$BUNDLE_DIR/scripts/nas-system-snapshot.sh"

@@ -1,0 +1,15 @@
+[Unit]
+Description=TURN factory unattended restore
+After=local-fs.target
+ConditionPathExists=/etc/turn-factory-install.conf
+ConditionPathExists=/opt/turn-installer/turn-factory-restore.sh
+
+[Service]
+Type=oneshot
+ExecStart=/opt/turn-installer/turn-factory-restore.sh --config /etc/turn-factory-install.conf
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+

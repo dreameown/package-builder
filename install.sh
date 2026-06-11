@@ -277,6 +277,8 @@ EOF
   set_env_key NAS_IDENTITY_ROOT /var/lib/nas/identity
   set_env_key NAS_INIT_ROOT /var/lib/nas-init
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
+  set_env_key NAS_SQLITE_DB_PATH /var/lib/nas/db/nas.db
+  set_env_key NAS_METADATA_DB_PATH /var/lib/nas/db/metadata.db
   set_env_key NAS_SOURCE_PROFILE "$SOURCE_PROFILE"
   set_env_key_if_missing NAS_TIMEZONE "$(detect_host_timezone)"
   set_env_key_if_missing GATEWAY_DEVICE_PROXY_SHARED_SECRET "$(generate_nas_secret)"
@@ -1169,6 +1171,8 @@ validate_bundle_layout() {
   must_exist "$APPS_DIR/edge-proxy/dist"
   must_exist "$APPS_DIR/edge-proxy/package.json"
   must_exist "$BUNDLE_ROOT/scripts/nas-error-log-wrapper.py"
+  must_exist "$BUNDLE_ROOT/scripts/install-download-gateway.sh"
+  must_exist "$DOWNLOADS_DIR/transmission-4.1.2.tar.xz"
   # Optional: static web assets (nexusgen client) for /var/www/html
   # Do not require it to exist in every bundle.
 
@@ -1453,6 +1457,30 @@ EOF
   systemctl daemon-reload
   systemctl enable nas-agent-tools-system.service
   systemctl restart nas-agent-tools-system.service
+}
+
+install_download_gateway_runtime() {
+  local script="$BUNDLE_ROOT/scripts/install-download-gateway.sh"
+  local gateway_base_image="${NAS_INFRA_BASE_IMAGE:-${MM_DOCKER_DEBIAN_IMAGE:-debian:bookworm-slim}}"
+  local gateway_debian_mirror="${NAS_INFRA_DEBIAN_MIRROR:-${DEBIAN_APT_MIRROR:-}}"
+  local gateway_debian_security_mirror="${NAS_INFRA_DEBIAN_SECURITY_MIRROR:-${DEBIAN_SECURITY_MIRROR:-}}"
+  gateway_debian_mirror="${gateway_debian_mirror/#https:\/\//http://}"
+  gateway_debian_security_mirror="${gateway_debian_security_mirror/#https:\/\//http://}"
+  if [[ ! -f "$script" ]]; then
+    echo "[install][error] download gateway installer missing: $script" >&2
+    exit 1
+  fi
+  chmod +x "$script" 2>/dev/null || true
+  log "installing download gateway runtime (Transmission)"
+  bash "$script" \
+    --bundle-root "$BUNDLE_ROOT" \
+    --install-root "$INSTALL_ROOT" \
+    --db-path "${NAS_SQLITE_DB_PATH:-/var/lib/nas/db/nas.db}" \
+    --staging-path "${NAS_STATE_DIR:-/var/lib/nas}/download-gateway/engine-staging" \
+    --state-path "$INSTALL_ROOT/apps/download-gateway/state/transmission" \
+    --base-image "$gateway_base_image" \
+    --debian-apt-mirror "$gateway_debian_mirror" \
+    --debian-security-mirror "$gateway_debian_security_mirror"
 }
 
 cleanup_legacy_docker_containers() {
@@ -2565,6 +2593,7 @@ main() {
   # nas-mm-docker.service can safely reference it; MM install no longer hard-restarts before nas-root is up.
   install_systemd_services
   install_agent_tools_system_once
+  install_download_gateway_runtime
   install_safe_shutdown_guard
   deploy_index_runtime
   repair_memory_index_schema_after_mm_deploy

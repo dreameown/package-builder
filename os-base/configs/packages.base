@@ -1,0 +1,51 @@
+# Boot and base runtime
+systemd-sysv
+dbus
+linux-image-amd64
+initramfs-tools
+grub-efi-amd64
+grub-efi-amd64-bin
+efibootmgr
+shim-signed
+
+# Filesystems and disk tooling
+gdisk
+parted
+dosfstools
+e2fsprogs
+xfsprogs
+util-linux
+mount
+rsync
+zstd
+tar
+
+# Network and service basics
+ca-certificates
+curl
+jq
+openssl
+python3
+sudo
+openssh-server
+avahi-daemon
+network-manager
+
+# Container/runtime support from Debian repositories
+docker.io
+containerd
+
+# NAS storage support
+zfsutils-linux
+nfs-common
+samba
+
+# Diagnostics
+less
+iproute2
+iputils-ping
+dnsutils
+procps
+psmisc
+strace
+

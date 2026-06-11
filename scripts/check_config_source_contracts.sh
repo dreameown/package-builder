@@ -84,8 +84,18 @@ if scan_regex '/opt/nas/system/nas-ai/models|/opt/nas/system/nas-ai/workspace|/d
   --glob '!build_package/scripts/nas-path-defaults.sh' \
   --glob '!build_package/scripts/check_config_source_contracts.sh' \
   --glob '!build_package/README.md' \
+  --glob '!output/**' \
+  --glob '!scripts/nas-path-defaults.sh' \
+  --glob '!scripts/check_config_source_contracts.sh' \
+  --glob '!README.md' \
+  --glob '!**/build_package/output/**' \
+  --glob '!**/build_package/scripts/nas-path-defaults.sh' \
+  --glob '!**/build_package/scripts/check_config_source_contracts.sh' \
+  --glob '!**/build_package/README.md' \
   --glob '!server-data-service/ai-system/MODEL_RUNTIME.md' \
-  --glob '!server-data-service/nas-mm-modules/face-model-service/README.md'; then
+  --glob '!server-data-service/nas-mm-modules/face-model-service/README.md' \
+  --glob '!**/server-data-service/ai-system/MODEL_RUNTIME.md' \
+  --glob '!**/server-data-service/nas-mm-modules/face-model-service/README.md'; then
   fail "AI model/workspace host paths must come from nas-path-defaults.sh or nas-config"
 fi
 
@@ -104,7 +114,10 @@ if scan_regex '"(listen_unix_socket|socket_path|mm_index_socket|file_gateway_soc
   "$ROOT_DIR/server-data-service/nas-mm-modules" \
   --glob '!server-data-service/nas-mm-modules/**/*.go' \
   --glob '!server-data-service/nas-mm-modules/**/*.py' \
-  --glob '!server-data-service/nas-mm-modules/**/vendor/**'; then
+  --glob '!server-data-service/nas-mm-modules/**/vendor/**' \
+  --glob '!**/*.go' \
+  --glob '!**/*.py' \
+  --glob '!**/vendor/**'; then
   fail "MM module local config socket fields must be relative to NAS_RUN_DIR"
 fi
 
