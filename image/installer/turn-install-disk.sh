@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$SCRIPT_DIR/nas-path-defaults.sh" ]]; then
+  # shellcheck source=nas-path-defaults.sh
+  source "$SCRIPT_DIR/nas-path-defaults.sh"
+elif [[ -f "$SCRIPT_DIR/../../scripts/nas-path-defaults.sh" ]]; then
+  # shellcheck source=../../scripts/nas-path-defaults.sh
+  source "$SCRIPT_DIR/../../scripts/nas-path-defaults.sh"
+else
+  echo "[turn-install][error] nas-path-defaults.sh not found" >&2
+  exit 1
+fi
+
 PAYLOAD_ROOT="/payload"
 ROOTFS_ARCHIVE="$PAYLOAD_ROOT/rootfs/rootfs.tar"
 BUNDLE_ARCHIVE="$PAYLOAD_ROOT/bundles/nas_offline_bundle.tar.gz"
@@ -186,10 +198,10 @@ write_install_state() {
   "active_slot": 1,
   "system_a_label": "NAS_SYSTEM_A",
   "system_b_label": "NAS_SYSTEM_B",
-  "model_mount": "/opt/nas/system/nas-ai/models",
-  "data_mount": "/data/tank",
+  "model_mount": "$NAS_DEFAULT_AI_MODEL_DIR",
+  "data_mount": "$NAS_DEFAULT_WEED_MOUNT_HOST",
   "data_role": 1,
-  "seaweedfs_root": "/data/tank/seaweedfs",
+  "seaweedfs_root": "$NAS_DEFAULT_SEAWEEDFS_ROOT",
   "persist_mount": "/persist"
 }
 JSON
@@ -275,28 +287,7 @@ UNIT
 
 write_nas_env_for_iso() {
   local root="$1"
-  mkdir -p "$root/etc/nas"
-  cat > "$root/etc/nas/nas.env" <<'EOF'
-NAS_CONFIG_DIR=/etc/nas
-NAS_SECRETS_DIR=/secret
-NAS_STATE_DIR=/var/lib/nas
-NAS_LOG_DIR=/var/log/nas
-NAS_RUN_DIR=/run/nas
-NAS_IDENTITY_ROOT=/var/lib/nas/identity
-NAS_INIT_ROOT=/var/lib/nas-init
-NAS_INSTALL_ROOT=/opt/nas-stack
-NAS_WEED_MOUNT_HOST=/data/tank
-NAS_AI_MODELS_REL=system/nas-ai/models
-NAS_AI_WORKSPACE_REL=system/nas-ai/workspace
-NAS_AI_MODEL_ROOT_HOST=/opt/nas/system/nas-ai/models
-NAS_AI_WORKSPACE_ROOT_HOST=/data/tank/system/nas-ai/workspace
-NAS_AI_MODEL_DIR=/opt/nas/system/nas-ai/models
-NAS_AI_WORKSPACE_ROOT=/data/tank/system/nas-ai/workspace
-NAS_INDEX_PATH_STRIP_PREFIX=/data/tank
-NAS_DOCKER_DATA_DISK_SOURCE=/data/tank
-NAS_DOCKER_DATA_DISK_MOUNT_TARGET=/data/tank
-NAS_DOCKER_WORKSPACE_ROOT=/data/tank/nas-workspaces
-EOF
+  nas_default_write_env_file "$root/etc/nas/nas.env"
 }
 
 require_root
@@ -396,16 +387,22 @@ mount_partition "$p8" "$MOUNT_ROOT/metadata"
 
 log "installing rootfs into system A"
 tar -xpf "$ROOTFS_ARCHIVE" -C "$MOUNT_ROOT/system_a"
-mkdir -p "$MOUNT_ROOT/system_a"/{boot/efi,recovery,persist,metadata,data/tank/system/nas-ai/workspace,opt/nas/system/nas-ai/models}
+mkdir -p \
+  "$MOUNT_ROOT/system_a/boot/efi" \
+  "$MOUNT_ROOT/system_a/recovery" \
+  "$MOUNT_ROOT/system_a/persist" \
+  "$MOUNT_ROOT/system_a/metadata" \
+  "$(nas_default_path_under_root "$MOUNT_ROOT/system_a" "$NAS_DEFAULT_AI_WORKSPACE_ROOT")" \
+  "$(nas_default_path_under_root "$MOUNT_ROOT/system_a" "$NAS_DEFAULT_AI_MODEL_DIR")"
 write_install_state "$INSTALL_STATE_ROOTFS_INSTALLED"
 
 log "preparing data root for user-initialized SeaweedFS"
 mkdir -p \
-  "$MOUNT_ROOT/data/seaweedfs/master" \
-  "$MOUNT_ROOT/data/seaweedfs/filer" \
-  "$MOUNT_ROOT/data/seaweedfs/vol" \
-  "$MOUNT_ROOT/data/system/nas-ai/workspace" \
-  "$MOUNT_ROOT/data/nas-workspaces"
+  "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_SEAWEEDFS_ROOT/master")" \
+  "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_SEAWEEDFS_ROOT/filer")" \
+  "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_SEAWEEDFS_ROOT/vol")" \
+  "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_AI_WORKSPACE_ROOT")" \
+  "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_DOCKER_WORKSPACE_ROOT")"
 
 log "installing model payload"
 if [[ -d "$MODEL_PAYLOAD_DIR" ]]; then
@@ -439,8 +436,8 @@ EOF
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p1")" /boot/efi vfat "umask=0077"
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p2")" /recovery ext4 "defaults,noatime"
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p6")" /persist ext4 "defaults,noatime"
-append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p7")" /data/tank "$DATA_FSTYPE" "defaults,noatime"
-append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p5")" /opt/nas/system/nas-ai/models ext4 "defaults,noatime,ro"
+append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p7")" "$NAS_DEFAULT_WEED_MOUNT_HOST" "$DATA_FSTYPE" "defaults,noatime"
+append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p5")" "$NAS_DEFAULT_AI_MODEL_DIR" ext4 "defaults,noatime,ro"
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p8")" /metadata ext4 "defaults,noatime"
 printf '/persist/nas/etc /etc/nas none bind 0 0\n' >> "$MOUNT_ROOT/system_a/etc/fstab"
 printf '/persist/nas/var-lib /var/lib/nas none bind 0 0\n' >> "$MOUNT_ROOT/system_a/etc/fstab"

@@ -38,6 +38,8 @@ done
 [[ -f "$CONFIG" ]] || { echo "[os-base] missing config: $CONFIG" >&2; exit 2; }
 # shellcheck source=/dev/null
 source "$CONFIG"
+# shellcheck source=../scripts/nas-path-defaults.sh
+source "$SCRIPT_DIR/../scripts/nas-path-defaults.sh"
 
 : "${OS_ID:?missing OS_ID in config}"
 : "${OS_VERSION_ID:?missing OS_VERSION_ID in config}"
@@ -108,6 +110,8 @@ EOF
 
 configure_base_files() {
   local root="$1"
+  local model_dir
+  model_dir="$(nas_default_path_under_root "$root" "$NAS_DEFAULT_AI_MODEL_DIR")"
   echo "$HOSTNAME" > "$root/etc/hostname"
   cat > "$root/etc/hosts" <<EOF
 127.0.0.1 localhost
@@ -121,7 +125,7 @@ TURN_OS_VERSION_ID=$OS_VERSION_ID
 TURN_OS_CODENAME=$OS_CODENAME
 TURN_OS_ARCH=$OS_ARCH
 EOF
-  mkdir -p "$root/etc/nas" "$root/opt/nas/system/nas-ai/models" "$root/data/tank" "$root/persist" "$root/metadata" "$root/recovery"
+  mkdir -p "$root/etc/nas" "$model_dir" "$(nas_default_path_under_root "$root" "$NAS_DEFAULT_WEED_MOUNT_HOST")" "$root/persist" "$root/metadata" "$root/recovery"
 }
 
 lock_root_password() {
@@ -163,9 +167,9 @@ write_manifest() {
     "path": "rootfs.tar.zst",
     "sha256": "$rootfs_sha"
   },
-  "model_mount": "/opt/nas/system/nas-ai/models",
-  "data_mount": "/data/tank",
-  "seaweedfs_root": "/data/tank/seaweedfs"
+  "model_mount": "$NAS_DEFAULT_AI_MODEL_DIR",
+  "data_mount": "$NAS_DEFAULT_WEED_MOUNT_HOST",
+  "seaweedfs_root": "$NAS_DEFAULT_SEAWEEDFS_ROOT"
 }
 JSON
 }
@@ -198,6 +202,7 @@ debootstrap \
 write_sources "$ROOTFS_DIR"
 configure_base_files "$ROOTFS_DIR"
 copy_dir "$OVERLAY_DIR" "$ROOTFS_DIR"
+nas_default_write_env_file "$ROOTFS_DIR/etc/nas/nas.env"
 mkdir -p "$ROOTFS_DIR/etc/systemd/system/multi-user.target.wants"
 ln -sf ../nas-root-password-locked.service "$ROOTFS_DIR/etc/systemd/system/multi-user.target.wants/nas-root-password-locked.service"
 

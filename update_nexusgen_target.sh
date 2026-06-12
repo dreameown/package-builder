@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Target-machine incremental updater for nexusgen server + client.
 # It pulls the latest repo code, builds locally, deploys server dist to the
-# test runtime path, deploys the local web client to nginx, then restarts PM2.
+# test runtime path, deploys the local web client to NAS_WEB_STATIC_ROOT, then restarts PM2.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_DIR="${WORKSPACE_DIR:-$(pwd)}"
@@ -53,7 +53,7 @@ INSTALL_ROOT="${INSTALL_ROOT:-/opt/nas-stack}"
 APP_ROOT="${APP_ROOT:-$INSTALL_ROOT/apps}"
 SERVER_APP_ROOT="${SERVER_APP_ROOT:-$APP_ROOT/nexusgen-server}"
 SERVER_DIST_TARGET="${SERVER_DIST_TARGET:-$SERVER_APP_ROOT/dist}"
-WEB_ROOT="${WEB_ROOT:-/var/www/html}"
+WEB_ROOT="${WEB_ROOT:-${NAS_WEB_STATIC_ROOT:-$INSTALL_ROOT/web}}"
 
 PM2_APP_NAME="${PM2_APP_NAME:-nas-backend}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmjs.org}"
@@ -62,7 +62,7 @@ GIT_REMOTE="${GIT_REMOTE:-origin}"
 GIT_URL="${GIT_URL:-}"
 GIT_REF="${GIT_REF:-codex/rescue-clean}"
 SKIP_GIT_PULL="${SKIP_GIT_PULL:-0}"
-SKIP_NGINX_RELOAD="${SKIP_NGINX_RELOAD:-0}"
+SKIP_LEGACY_NGINX_CLEANUP="${SKIP_LEGACY_NGINX_CLEANUP:-0}"
 
 log() { echo "[update-nexusgen] $*"; }
 warn() { echo "[update-nexusgen][warn] $*" >&2; }
@@ -78,7 +78,7 @@ Options:
   --nexusgen-dir <path>           nexusgen source dir (default: nexusgen1-rescue-clean, fallback: nexusgen1)
   --install-root <path>           install root (default: /opt/nas-stack)
   --server-dist-target <path>     server runtime dist path (default: /opt/nas-stack/apps/nexusgen-server/dist)
-  --web-root <path>               nginx static web root (default: /var/www/html)
+  --web-root <path>               static web root served by nexusgen-server (default: /opt/nas-stack/web)
   --pm2-app-name <name>           PM2 app name (default: nas-backend)
   --npm-registry <url>            npm registry (default comes from source profile)
   --source-profile <cn|global>    source mirror profile (default: cn)
@@ -87,7 +87,7 @@ Options:
   --git-ref <ref>                 remote branch/ref to pull (default: codex/rescue-clean)
   --git-pull-args <args>          git pull args (default: --ff-only)
   --skip-git-pull                 skip git pull
-  --skip-nginx-reload             skip nginx reload/restart
+  --skip-legacy-nginx-cleanup     skip removal of the old nginx port-81 static site
   -h, --help                      show this help
 
 Environment overrides use the same upper-case names as the options, for example:
@@ -161,8 +161,8 @@ while [[ $# -gt 0 ]]; do
       GIT_PULL_ARGS="${2:-}"; shift 2 ;;
     --skip-git-pull)
       SKIP_GIT_PULL=1; shift ;;
-    --skip-nginx-reload)
-      SKIP_NGINX_RELOAD=1; shift ;;
+    --skip-nginx-reload|--skip-legacy-nginx-cleanup)
+      SKIP_LEGACY_NGINX_CLEANUP=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -308,71 +308,19 @@ restart_pm2_server() {
   pm2 save --force >/dev/null 2>&1 || warn "pm2 save failed"
 }
 
-ensure_nginx_static_cache_policy() {
+cleanup_legacy_nginx_static_81() {
+  [[ "$SKIP_LEGACY_NGINX_CLEANUP" == "1" ]] && return 0
   local avail="/etc/nginx/sites-available/nas-static-81.conf"
   local en="/etc/nginx/sites-enabled/nas-static-81.conf"
-  [[ -f "$avail" ]] || return 0
-
-  cat > "$avail" <<EOF
-server {
-    listen 81 default_server;
-    listen [::]:81 default_server;
-    root $WEB_ROOT;
-    index index.html index.htm;
-    server_name _;
-
-    location /api/ {
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_pass http://127.0.0.1:8080;
-    }
-
-    location = /index.html {
-        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate" always;
-        add_header Pragma "no-cache" always;
-        add_header Expires "0" always;
-    }
-
-    location = /sw.js {
-        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate" always;
-        add_header Pragma "no-cache" always;
-        add_header Expires "0" always;
-    }
-
-    location = /manifest.webmanifest {
-        add_header Cache-Control "no-cache" always;
-    }
-
-    location /assets/ {
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
-        try_files \$uri =404;
-    }
-
-    location / {
-        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate" always;
-        try_files \$uri \$uri/ /index.html;
-    }
-}
-EOF
-  ln -sf "$avail" "$en"
-}
-
-reload_nginx() {
-  [[ "$SKIP_NGINX_RELOAD" == "1" ]] && return 0
-  if ! command -v nginx >/dev/null 2>&1; then
-    warn "nginx not found; static files copied but nginx was not reloaded"
+  if [[ ! -e "$avail" && ! -L "$en" ]]; then
     return 0
   fi
-
-  ensure_nginx_static_cache_policy
-  nginx -t
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl reload nginx.service 2>/dev/null || systemctl restart nginx.service
-  else
-    nginx -s reload
+  log "removing legacy nginx static site on port 81"
+  rm -f "$en" "$avail"
+  if command -v nginx >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet nginx.service 2>/dev/null; then
+      nginx -t >/dev/null 2>&1 && systemctl reload nginx.service 2>/dev/null || true
+    fi
   fi
 }
 
@@ -422,7 +370,7 @@ main() {
   chmod -R a+rX "$WEB_ROOT" 2>/dev/null || true
 
   restart_pm2_server
-  reload_nginx
+  cleanup_legacy_nginx_static_81
 
   log "done"
 }

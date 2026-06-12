@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../scripts/nas-path-defaults.sh
+source "$SCRIPT_DIR/../scripts/nas-path-defaults.sh"
+
 MODEL_PART=""
 PERSIST_PART=""
 DATA_PART=""
@@ -23,9 +27,9 @@ mounts the explicitly provided partitions, writes /etc/fstab, prepares bind
 mounts, and creates the stable model/data/persist directories.
 
 Required:
-  --model-part <dev>       Dedicated model partition -> /opt/nas/system/nas-ai/models
+  --model-part <dev>       Dedicated model partition -> $NAS_DEFAULT_AI_MODEL_DIR
   --persist-part <dev>     Persist partition -> /persist
-  --data-part <dev>        User SeaweedFS data root -> /data/tank
+  --data-part <dev>        User SeaweedFS data root -> $NAS_DEFAULT_WEED_MOUNT_HOST
   --metadata-part <dev>    Metadata partition -> /metadata
 
 Optional:
@@ -136,27 +140,7 @@ write_nas_env() {
     log "[dry-run] write $env_file"
     return 0
   fi
-  cat > "$env_file" <<'EOF'
-NAS_CONFIG_DIR=/etc/nas
-NAS_SECRETS_DIR=/secret
-NAS_STATE_DIR=/var/lib/nas
-NAS_LOG_DIR=/var/log/nas
-NAS_RUN_DIR=/run/nas
-NAS_IDENTITY_ROOT=/var/lib/nas/identity
-NAS_INIT_ROOT=/var/lib/nas-init
-NAS_INSTALL_ROOT=/opt/nas-stack
-NAS_WEED_MOUNT_HOST=/data/tank
-NAS_AI_MODELS_REL=system/nas-ai/models
-NAS_AI_WORKSPACE_REL=system/nas-ai/workspace
-NAS_AI_MODEL_ROOT_HOST=/opt/nas/system/nas-ai/models
-NAS_AI_WORKSPACE_ROOT_HOST=/data/tank/system/nas-ai/workspace
-NAS_AI_MODEL_DIR=/opt/nas/system/nas-ai/models
-NAS_AI_WORKSPACE_ROOT=/data/tank/system/nas-ai/workspace
-NAS_INDEX_PATH_STRIP_PREFIX=/data/tank
-NAS_DOCKER_DATA_DISK_SOURCE=/data/tank
-NAS_DOCKER_DATA_DISK_MOUNT_TARGET=/data/tank
-NAS_DOCKER_WORKSPACE_ROOT=/data/tank/nas-workspaces
-EOF
+  nas_default_write_env_file "$env_file"
 }
 
 require_root
@@ -186,8 +170,8 @@ format_ext4 "$METADATA_PART" NAS_METADATA
 [[ -z "$RECOVERY_PART" ]] || format_ext4 "$RECOVERY_PART" NAS_RECOVERY
 
 log "mounting TURN partitions"
-mount_dev "$DATA_PART" /data/tank
-mount_dev "$MODEL_PART" /opt/nas/system/nas-ai/models
+mount_dev "$DATA_PART" "$NAS_DEFAULT_WEED_MOUNT_HOST"
+mount_dev "$MODEL_PART" "$NAS_DEFAULT_AI_MODEL_DIR"
 mount_dev "$PERSIST_PART" /persist
 mount_dev "$METADATA_PART" /metadata
 [[ -z "$RECOVERY_PART" ]] || mount_dev "$RECOVERY_PART" /recovery
@@ -195,11 +179,11 @@ mount_dev "$METADATA_PART" /metadata
 
 log "creating stable directory layout"
 run mkdir -p \
-  /data/tank/seaweedfs/master \
-  /data/tank/seaweedfs/filer \
-  /data/tank/seaweedfs/vol \
-  /data/tank/system/nas-ai/workspace \
-  /data/tank/nas-workspaces \
+  "$NAS_DEFAULT_SEAWEEDFS_ROOT/master" \
+  "$NAS_DEFAULT_SEAWEEDFS_ROOT/filer" \
+  "$NAS_DEFAULT_SEAWEEDFS_ROOT/vol" \
+  "$NAS_DEFAULT_AI_WORKSPACE_ROOT" \
+  "$NAS_DEFAULT_DOCKER_WORKSPACE_ROOT" \
   /persist/nas/etc \
   /persist/nas/var-lib \
   /persist/secret \
@@ -224,8 +208,8 @@ fi
 if [[ -n "$RECOVERY_PART" ]]; then
   append_fstab_line "UUID=$(uuid_of "$RECOVERY_PART") /recovery ext4 defaults,noatime 0 2"
 fi
-append_fstab_line "UUID=$(uuid_of "$DATA_PART") /data/tank $DATA_FSTYPE defaults,noatime 0 2"
-append_fstab_line "UUID=$(uuid_of "$MODEL_PART") /opt/nas/system/nas-ai/models ext4 defaults,noatime,ro 0 2"
+append_fstab_line "UUID=$(uuid_of "$DATA_PART") $NAS_DEFAULT_WEED_MOUNT_HOST $DATA_FSTYPE defaults,noatime 0 2"
+append_fstab_line "UUID=$(uuid_of "$MODEL_PART") $NAS_DEFAULT_AI_MODEL_DIR ext4 defaults,noatime,ro 0 2"
 append_fstab_line "UUID=$(uuid_of "$PERSIST_PART") /persist ext4 defaults,noatime 0 2"
 append_fstab_line "UUID=$(uuid_of "$METADATA_PART") /metadata ext4 defaults,noatime 0 2"
 append_fstab_line "/persist/nas/etc /etc/nas none bind 0 0"

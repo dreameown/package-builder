@@ -11,21 +11,21 @@ The ISO path contract uses the existing package default model root:
 ```text
 NAS_WEED_MOUNT_HOST=/data/tank
 NAS_AI_MODELS_REL=system/nas-ai/models
-NAS_AI_MODEL_ROOT_HOST=/opt/nas/system/nas-ai/models
-NAS_AI_MODEL_DIR=/opt/nas/system/nas-ai/models
+NAS_AI_MODEL_ROOT_HOST=$NAS_DEFAULT_AI_MODEL_DIR
+NAS_AI_MODEL_DIR=$NAS_DEFAULT_AI_MODEL_DIR
 ```
 
 The model partition is mounted directly at:
 
 ```text
-/opt/nas/system/nas-ai/models
+NAS_AI_MODEL_DIR
 ```
 
 Model requirement manifests keep their relative paths under that root. For
 SenseNova-U1 this means:
 
 ```text
-/opt/nas/system/nas-ai/models/system/sensenova-u1/
+${NAS_AI_MODEL_DIR}/system/sensenova-u1/
 ```
 
 This keeps the heavy model assets out of `system_a` and `system_b` while
@@ -108,7 +108,7 @@ sudo /opt/turn-installer/turn-install-disk.sh --disk /dev/nvme0n1
 2 NAS_RECOVERY  ext4   /recovery
 3 NAS_SYSTEM_A  ext4   /
 4 NAS_SYSTEM_B  ext4   inactive A/B slot
-5 NAS_MODEL     ext4   /opt/nas/system/nas-ai/models
+5 NAS_MODEL     ext4   NAS_AI_MODEL_DIR
 6 NAS_PERSIST   ext4   /persist
 7 NAS_DATA      ext4   /data/tank    reserved for user-initialized SeaweedFS data
 8 NAS_METADATA  ext4   /metadata
@@ -122,7 +122,7 @@ setup:
 /data/tank/seaweedfs/master
 /data/tank/seaweedfs/filer
 /data/tank/seaweedfs/vol
-/data/tank/system/nas-ai/workspace
+NAS_AI_WORKSPACE_ROOT
 /data/tank/nas-workspaces
 ```
 

@@ -23,6 +23,7 @@ MM_DOCKER_APP_ROOT="$APP_ROOT/nas-mm-docker"
 AGENT_TOOLS_APP_ROOT="$APP_ROOT/agent-tools-system"
 FILE_GATEWAY_APP_ROOT="$APP_ROOT/file-gateway"
 PLAYBACK_APP_ROOT="$APP_ROOT/playback-control"
+WEB_STATIC_ROOT="${WEB_STATIC_ROOT:-$INSTALL_ROOT/web}"
 REMOTE_DISTRIBUTED_APP_INSTALLERS=(
   "sensenova-u1-runtime"
 )
@@ -277,6 +278,8 @@ EOF
   set_env_key NAS_IDENTITY_ROOT /var/lib/nas/identity
   set_env_key NAS_INIT_ROOT /var/lib/nas-init
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
+  set_env_key NAS_WEB_STATIC_ROOT "$WEB_STATIC_ROOT"
+  set_env_key NAS_NEXUSGEN_EDGE_PORT_WEB "${NAS_NEXUSGEN_EDGE_PORT_WEB:-3000}"
   set_env_key NAS_SQLITE_DB_PATH /var/lib/nas/db/nas.db
   set_env_key NAS_METADATA_DB_PATH /var/lib/nas/db/metadata.db
   set_env_key NAS_SOURCE_PROFILE "$SOURCE_PROFILE"
@@ -918,72 +921,16 @@ install_zfs_optional() {
   systemctl mask zfs-load-module.service zfs-import-cache.service zfs-mount.service zfs-share.service >/dev/null 2>&1 || true
 }
 
-# Nginx: static site on port 81 -> /var/www/html. Separate site file (not default); default site disabled.
-# Idempotent: apt install, rewrite site file, symlink -sf, rm -f default enable symlink only.
-install_nginx_static_81() {
-  log "installing nginx (port 81 -> /var/www/html)"
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y nginx
-
-  mkdir -p /var/www/html
-  chmod 0755 /var/www/html 2>/dev/null || true
-
+cleanup_legacy_nginx_static_81() {
   local avail="/etc/nginx/sites-available/nas-static-81.conf"
   local en="/etc/nginx/sites-enabled/nas-static-81.conf"
-  local def_en="/etc/nginx/sites-enabled/default"
-
-  rm -f "$def_en"
-
-  cat > "$avail" <<'EOF'
-server {
-    listen 81 default_server;
-    listen [::]:81 default_server;
-    root /var/www/html;
-    index index.html index.htm;
-    server_name _;
-
-    location /api/ {
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_pass http://127.0.0.1:8080;
-    }
-
-    location = /index.html {
-        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate" always;
-        add_header Pragma "no-cache" always;
-        add_header Expires "0" always;
-    }
-
-    location = /sw.js {
-        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate" always;
-        add_header Pragma "no-cache" always;
-        add_header Expires "0" always;
-    }
-
-    location = /manifest.webmanifest {
-        add_header Cache-Control "no-cache" always;
-    }
-
-    location /assets/ {
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
-        try_files $uri =404;
-    }
-
-    location / {
-        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate" always;
-        try_files $uri $uri/ /index.html;
-    }
-}
-EOF
-
-  ln -sf "$avail" "$en"
-
-  nginx -t
-  systemctl enable nginx.service
-  systemctl restart nginx.service
+  if [[ -e "$avail" || -L "$en" ]]; then
+    log "removing legacy nginx static site on port 81"
+    rm -f "$en" "$avail"
+    if command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx.service 2>/dev/null; then
+      nginx -t >/dev/null 2>&1 && systemctl reload nginx.service 2>/dev/null || true
+    fi
+  fi
 }
 
 install_node_latest() {
@@ -1173,7 +1120,7 @@ validate_bundle_layout() {
   must_exist "$BUNDLE_ROOT/scripts/nas-error-log-wrapper.py"
   must_exist "$BUNDLE_ROOT/scripts/install-download-gateway.sh"
   must_exist "$DOWNLOADS_DIR/transmission-4.1.2.tar.xz"
-  # Optional: static web assets (nexusgen client) for /var/www/html
+  # Optional: static web assets (nexusgen client) served by nexusgen-server from NAS_WEB_STATIC_ROOT.
   # Do not require it to exist in every bundle.
 
   # ai-system binaries are shipped per-arch; we will materialize
@@ -1398,10 +1345,10 @@ deploy_nexusgen_client_web() {
     echo "[install][error] nexusgen client web assets missing: $src" >&2
     exit 1
   fi
-  log "deploying nexusgen client web assets"
-  mkdir -p /var/www/html
-  find /var/www/html -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-  cp -R "$src/." /var/www/html/
+  log "deploying nexusgen client web assets to $WEB_STATIC_ROOT"
+  mkdir -p "$WEB_STATIC_ROOT"
+  find "$WEB_STATIC_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  cp -R "$src/." "$WEB_STATIC_ROOT/"
 }
 
 install_bundled_ai_model_artifacts() {
@@ -2559,7 +2506,7 @@ main() {
   install_base_dependencies
   install_jellyfin_ffmpeg
   install_zfs_optional
-  install_nginx_static_81
+  cleanup_legacy_nginx_static_81
   install_node_latest
   ensure_docker_if_missing
   if ! install_uses_ai_docker_runtime; then

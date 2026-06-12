@@ -4,7 +4,7 @@ The current ISO installer copies the model payload directory into the dedicated
 model partition mounted at:
 
 ```text
-/opt/nas/system/nas-ai/models
+NAS_AI_MODEL_DIR
 ```
 
 This is enough for small validation payloads, but production model images can be
@@ -13,7 +13,7 @@ very large. Do not grow `turn-install-disk.sh` into a model transfer framework.
 ## Required production design
 
 - Keep the model partition independent from `system_a` and `system_b`.
-- Keep model manifests relative to `/opt/nas/system/nas-ai/models`.
+- Keep model manifests relative to `NAS_AI_MODEL_DIR`.
 - Write a model payload manifest with integer roles and integer status codes.
 - Support chunked artifacts, for example:
 
@@ -49,6 +49,5 @@ payload/models/
 TODO: replace the simple tar copy in
 `build_package/image/installer/turn-install-disk.sh` with a dedicated
 `turn-install-model-payload` tool that reads `payload/models/manifest.json`,
-streams chunks to `/opt/nas/system/nas-ai/models`, verifies hashes, and records
+streams chunks to `NAS_AI_MODEL_DIR`, verifies hashes, and records
 numeric progress under `/metadata/model-install-state.json`.
-

@@ -69,6 +69,6 @@ bind mounts, `/metadata`, and `/etc/nas/nas.env`.
 
 - The OS base contains only system/runtime dependencies.
 - NAS business services remain in the offline bundle.
-- Local model assets remain on the dedicated model partition mounted at
-  `/opt/nas/system/nas-ai/models`.
+- Local model assets remain on the dedicated model partition mounted at the
+  `NAS_AI_MODEL_DIR` value seeded from `build_package/scripts/nas-path-defaults.sh`.
 - User-initialized SeaweedFS data remains on `NAS_DATA` mounted at `/data/tank`.

@@ -3,6 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="$SCRIPT_DIR/out/exported-system"
+# shellcheck source=../scripts/nas-path-defaults.sh
+source "$SCRIPT_DIR/../scripts/nas-path-defaults.sh"
 OUTPUT=""
 ROOT="/"
 MANIFEST=""
@@ -99,11 +101,11 @@ cat > "$EXCLUDES_FILE" <<'EOF'
 ./var/lib/nas/*
 ./var/lib/docker/*
 ./var/lib/containerd/*
-./opt/nas/system/nas-ai/models/*
 ./opt/nas-stack/offline-bundle/*
 ./root/.bash_history
 ./home/*/.bash_history
 EOF
+printf './%s/*\n' "${NAS_DEFAULT_AI_MODEL_DIR#/}" >> "$EXCLUDES_FILE"
 
 if [[ "$KEEP_MACHINE_ID" -eq 0 ]]; then
   cat >> "$EXCLUDES_FILE" <<'EOF'
@@ -158,9 +160,9 @@ cat > "$MANIFEST" <<JSON
     "machine_id_preserved": $([[ "$KEEP_MACHINE_ID" -eq 1 ]] && echo true || echo false)
   },
   "package_count": $PACKAGE_COUNT,
-  "model_mount": "/opt/nas/system/nas-ai/models",
-  "data_mount": "/data/tank",
-  "seaweedfs_root": "/data/tank/seaweedfs"
+  "model_mount": "$NAS_DEFAULT_AI_MODEL_DIR",
+  "data_mount": "$NAS_DEFAULT_WEED_MOUNT_HOST",
+  "seaweedfs_root": "$NAS_DEFAULT_SEAWEEDFS_ROOT"
 }
 JSON
 

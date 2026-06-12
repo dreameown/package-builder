@@ -6,6 +6,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 INSTALLER_DIR="$SCRIPT_DIR/installer"
 FACTORY_DIR="$SCRIPT_DIR/factory"
 OUT_DIR="$SCRIPT_DIR/out"
+# shellcheck source=../scripts/nas-path-defaults.sh
+source "$REPO_ROOT/build_package/scripts/nas-path-defaults.sh"
 
 usage() {
   cat <<USAGE
@@ -108,6 +110,7 @@ copy_dir "$BOOT_FILES_DIR" "$ISO_TREE"
 cp "$ROOTFS_TAR" "$ISO_TREE/payload/rootfs/rootfs.tar"
 cp "$BUNDLE_TAR" "$ISO_TREE/payload/bundles/nas_offline_bundle.tar.gz"
 cp "$INSTALLER_DIR/turn-install-disk.sh" "$ISO_TREE/opt/turn-installer/turn-install-disk.sh"
+cp "$REPO_ROOT/build_package/scripts/nas-path-defaults.sh" "$ISO_TREE/opt/turn-installer/nas-path-defaults.sh"
 
 FACTORY_ENABLED=0
 if [[ -n "$FACTORY_CONFIG" ]]; then
@@ -161,9 +164,9 @@ cat > "$ISO_TREE/payload/manifests/system.json" <<JSON
   "arch": "${ARCH}",
   "status_type": "int",
   "paths": {
-    "model_mount": "/opt/nas/system/nas-ai/models",
-    "data_mount": "/data/tank",
-    "seaweedfs_root": "/data/tank/seaweedfs",
+    "model_mount": "$NAS_DEFAULT_AI_MODEL_DIR",
+    "data_mount": "$NAS_DEFAULT_WEED_MOUNT_HOST",
+    "seaweedfs_root": "$NAS_DEFAULT_SEAWEEDFS_ROOT",
     "persist_mount": "/persist"
   },
   "factory_restore": {
