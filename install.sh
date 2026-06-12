@@ -1685,6 +1685,69 @@ repair_memory_index_schema_after_mm_deploy() {
   bash "$repair_script" --db "$db_path" --service nas-mm-docker.service || warn "memory-index schema repair failed"
 }
 
+sqlite_user_table_count() {
+  local db_path="$1"
+  sqlite3 "$db_path" "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%';"
+}
+
+sqlite_db_is_valid() {
+  local db_path="$1"
+  sqlite3 "$db_path" "PRAGMA quick_check;" >/dev/null
+}
+
+run_sqlite_clean_init_for_empty_db() {
+  local module="$1" init_rel="$2" db_path="$3"
+  local init_path="$DB_INIT_DIR/$init_rel"
+  local backup_path table_count
+
+  if [[ -z "$db_path" || "$db_path" == "null" ]]; then
+    log "db-init ${module}: clean_db_path not declared; skip clean SQLite init"
+    return 0
+  fi
+  if [[ ! -x "$init_path" ]]; then
+    echo "[install][error] db-init ${module}: clean init script missing or not executable: $init_rel" >&2
+    exit 1
+  fi
+
+  mkdir -p "$(dirname "$db_path")"
+  if [[ -f "$db_path" && -s "$db_path" ]]; then
+    if sqlite_db_is_valid "$db_path" 2>/dev/null; then
+      table_count="$(sqlite_user_table_count "$db_path")"
+      if [[ "$table_count" != "0" ]]; then
+        log "db-init ${module}: SQLite already has ${table_count} user table(s); skip clean init"
+        return 0
+      fi
+    else
+      backup_path="${db_path}.invalid.$(date +%Y%m%d%H%M%S)"
+      warn "db-init ${module}: existing file is not a SQLite database; moving it to ${backup_path}"
+      mv "$db_path" "$backup_path"
+    fi
+  fi
+
+  log "db-init ${module}: initializing SQLite schema at ${db_path}"
+  "$init_path" "$db_path"
+}
+
+run_sqlite_db_init_before_services() {
+  local contract="$DB_INIT_DIR/update-contract.json"
+  if [[ ! -f "$contract" ]]; then
+    warn "db update contract missing; skip SQLite clean init"
+    return 0
+  fi
+
+  local module init_rel db_path
+  while IFS=$'\t' read -r module init_rel db_path; do
+    run_sqlite_clean_init_for_empty_db "$module" "$init_rel" "$db_path"
+  done < <(
+    jq -r '
+      .nas_modules[]
+      | select((.datastores // []) | index("sqlite"))
+      | [.module, .clean_init, (.clean_db_path // "")]
+      | @tsv
+    ' "$contract"
+  )
+}
+
 deploy_file_gateway_module() {
   local src="$APPS_DIR/file-gateway"
   if [[ ! -d "$src" ]]; then
@@ -2536,6 +2599,7 @@ main() {
   deploy_ai_module
   cleanup_remote_distributed_app_installers
   install_bundled_ai_model_artifacts
+  run_sqlite_db_init_before_services
   # Install core systemd units before MM deploy scripts so nas-root.service exists and
   # nas-mm-docker.service can safely reference it; MM install no longer hard-restarts before nas-root is up.
   install_systemd_services

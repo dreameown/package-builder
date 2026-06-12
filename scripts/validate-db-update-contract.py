@@ -46,6 +46,11 @@ def main() -> None:
         if not (root / updates_dir).is_dir():
             fail(f"{name}: missing updates_dir: {updates_dir}")
 
+        if "sqlite" in module.get("datastores", []):
+            db_path = str(module.get("clean_db_path", "")).strip()
+            if db_path and not db_path.startswith("/"):
+                fail(f"{name}: clean_db_path must be absolute when declared")
+
         if "qdrant" in module.get("datastores", []):
             rel = str(module.get("qdrant_init", "")).strip()
             if not rel:

@@ -9,7 +9,7 @@ Production schema initialization is owned here. Each database-owning module has 
 
 This replaces scattered startup/init scripts and root-level one-shot migrations. Runtime services should assume their database has already been initialized by the owning script before the service starts.
 
-`update-contract.json` is the machine-readable contract consumed by `build_package/prepare_bundle.sh`. The bundle copies it to `configs/db-update-contract.json` so fresh installers and future update-package tooling can discover the exact per-module database and vector-store structure entrypoints that belong in the package.
+`update-contract.json` is the machine-readable contract consumed by `build_package/prepare_bundle.sh`. The bundle copies it to `configs/db-update-contract.json` so fresh installers and future update-package tooling can discover the exact per-module database and vector-store structure entrypoints that belong in the package. SQLite modules that should be initialized by the installer must declare `clean_db_path`; modules without that field keep ownership of their own init timing until their production path is added to the contract.
 
 Current module entries:
 

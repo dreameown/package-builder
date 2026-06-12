@@ -13,6 +13,7 @@
       "module": "nexusgen-server",
       "datastores": ["sqlite"],
       "schema_state_key": "nexusgen_server.sqlite",
+      "clean_db_path": "/var/lib/nas/db/nas.db",
       "clean_init": "nexusgen-server/init.sh",
       "clean_schema": "nexusgen-server/schema.sql",
       "updates_dir": "nexusgen-server/updates"
@@ -21,6 +22,7 @@
       "module": "download-manager",
       "datastores": ["sqlite"],
       "schema_state_key": "download_manager.sqlite",
+      "clean_db_path": "/var/lib/nas/download-manager/state.db",
       "clean_init": "download-manager/init.sh",
       "clean_schema": "download-manager/schema.sql",
       "updates_dir": "download-manager/updates"
@@ -53,6 +55,7 @@
       "module": "mm-index",
       "datastores": ["sqlite", "qdrant"],
       "schema_state_key": "mm_index",
+      "clean_db_path": "/var/lib/nas/mm-index/mm-index.db",
       "clean_init": "mm-index/init.sh",
       "clean_schema": "mm-index/schema.sql",
       "qdrant_init": "mm-index/init-qdrant.sh",
@@ -64,6 +67,7 @@
       "module": "text-index",
       "datastores": ["sqlite", "qdrant"],
       "schema_state_key": "text_index",
+      "clean_db_path": "/var/lib/nas/text-index/text-index.db",
       "clean_init": "text-index/init.sh",
       "clean_schema": "text-index/schema.sql",
       "qdrant_init": "text-index/init-qdrant.sh",
@@ -75,6 +79,7 @@
       "module": "memory-index",
       "datastores": ["sqlite", "sqlite-vector"],
       "schema_state_key": "memory_index.sqlite",
+      "clean_db_path": "/var/lib/nas/memory-index/memory-index.db",
       "clean_init": "memory-index/init.sh",
       "clean_schema": "memory-index/schema.sql",
       "updates_dir": "memory-index/updates"

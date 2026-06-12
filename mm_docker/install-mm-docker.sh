@@ -638,6 +638,7 @@ for f in \
   "$STACK_ROOT/nas-mm-modules/doc-ocr-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/doc-ocr-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/doc-postprocess-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/doc-postprocess-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/thumbnail-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/thumbnail-module/configs/config.json" \
+  "$STACK_ROOT/nas-mm-modules/mm-index-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/mm-index-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.json"; do
   src="${f%%:*}"
@@ -703,6 +704,9 @@ write_mm_runtime_config nas_mm_face_model /var/lib/nas/mm-config/face-model-serv
 write_mm_runtime_config nas_mm_animal_model /var/lib/nas/mm-config/animal-model-service.json
 write_mm_runtime_config nas_mm_doc_ocr /var/lib/nas/mm-config/doc-ocr-module.json
 write_mm_runtime_config nas_mm_doc_postprocess /var/lib/nas/mm-config/doc-postprocess-module.json
+write_mm_runtime_config nas_mm_index "$STACK_ROOT/nas-mm-modules/mm-index-module/configs/config.json"
+write_mm_runtime_config nas_mm_text_index "$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.json"
+write_mm_runtime_config nas_mm_memory_index "$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.json"
 
 BOOTSTRAP_JSON="$STACK_ROOT/nas-mm-gateway/configs/bootstrap.json"
 if [[ -f "$BOOTSTRAP_JSON" ]]; then
