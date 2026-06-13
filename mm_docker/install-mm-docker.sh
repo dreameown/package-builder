@@ -630,21 +630,35 @@ chmod +x "$STACK_ROOT/install-mm-docker.sh"
 # Ensure runtime configs exist.
 for f in \
   "$STACK_ROOT/nas-mm-gateway/configs/bootstrap.example.json:$STACK_ROOT/nas-mm-gateway/configs/bootstrap.json" \
-  "$STACK_ROOT/nas-mm-modules/context-gate-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/context-gate-module/configs/config.json" \
-  "$STACK_ROOT/nas-mm-modules/core-meta-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/core-meta-module/configs/config.json" \
-  "$STACK_ROOT/nas-mm-modules/animal-pipeline-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/animal-pipeline-module/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/animal-model-service/configs/config.example.json:$STACK_ROOT/nas-mm-modules/animal-model-service/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/face-model-service/configs/config.example.json:$STACK_ROOT/nas-mm-modules/face-model-service/configs/config.json" \
   "$STACK_ROOT/nas-mm-modules/doc-ocr-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/doc-ocr-module/configs/config.json" \
-  "$STACK_ROOT/nas-mm-modules/doc-postprocess-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/doc-postprocess-module/configs/config.json" \
-  "$STACK_ROOT/nas-mm-modules/thumbnail-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/thumbnail-module/configs/config.json" \
-  "$STACK_ROOT/nas-mm-modules/mm-index-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/mm-index-module/configs/config.json" \
-  "$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.json" \
-  "$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.json"; do
+  "$STACK_ROOT/nas-mm-modules/doc-postprocess-module/configs/config.example.json:$STACK_ROOT/nas-mm-modules/doc-postprocess-module/configs/config.json"; do
   src="${f%%:*}"
   dst="${f##*:}"
   [[ -f "$dst" ]] || cp "$src" "$dst"
 done
+
+write_mm_bootstrap_config() {
+  local module_key="$1" dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  cat > "$dst" <<EOF
+{
+  "config_module": "${module_key}"
+}
+EOF
+  chmod 0644 "$dst" 2>/dev/null || true
+}
+
+write_mm_bootstrap_config nas_mm_core_meta "$STACK_ROOT/nas-mm-modules/core-meta-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_context_gate "$STACK_ROOT/nas-mm-modules/context-gate-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_thumbnail "$STACK_ROOT/nas-mm-modules/thumbnail-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_face_pipe "$STACK_ROOT/nas-mm-modules/face-pipeline-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_animal_pipe "$STACK_ROOT/nas-mm-modules/animal-pipeline-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_video_pipe "$STACK_ROOT/nas-mm-modules/video-pipeline-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_index "$STACK_ROOT/nas-mm-modules/mm-index-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_text_index "$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_memory_index "$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.json"
 
 if [[ -f /etc/nas/nas.env ]]; then
   set -a
@@ -704,9 +718,6 @@ write_mm_runtime_config nas_mm_face_model /var/lib/nas/mm-config/face-model-serv
 write_mm_runtime_config nas_mm_animal_model /var/lib/nas/mm-config/animal-model-service.json
 write_mm_runtime_config nas_mm_doc_ocr /var/lib/nas/mm-config/doc-ocr-module.json
 write_mm_runtime_config nas_mm_doc_postprocess /var/lib/nas/mm-config/doc-postprocess-module.json
-write_mm_runtime_config nas_mm_index "$STACK_ROOT/nas-mm-modules/mm-index-module/configs/config.json"
-write_mm_runtime_config nas_mm_text_index "$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.json"
-write_mm_runtime_config nas_mm_memory_index "$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.json"
 
 BOOTSTRAP_JSON="$STACK_ROOT/nas-mm-gateway/configs/bootstrap.json"
 if [[ -f "$BOOTSTRAP_JSON" ]]; then
@@ -852,8 +863,6 @@ services:
     restart: unless-stopped
     environment:
       NAS_MM_RUNTIME: docker
-      NAS_NATS_URL: nats://nats:4222
-      NAS_QDRANT_URL: http://qdrant:6333
     volumes: *nas-mm-volumes
     networks:
       - nas-internal

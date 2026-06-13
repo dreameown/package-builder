@@ -110,6 +110,11 @@ if scan_regex '/run/nas/' \
   fail "MM module socket contracts must be relative to NAS_RUN_DIR in index.module-configs.full.json"
 fi
 
+if scan_regex 'NAS_(NATS|QDRANT)_URL[[:space:]]*:' \
+  "$ROOT_DIR/build_package/mm_docker/install-mm-docker.sh"; then
+  fail "MM Docker compose generation must not inject NATS/Qdrant URLs through environment"
+fi
+
 if scan_regex '"(listen_unix_socket|socket_path|mm_index_socket|file_gateway_socket|model_service_socket|doc_ocr_socket|face_pipeline_socket|animal_pipeline_socket)"[[:space:]]*:[[:space:]]*"/run/nas' \
   "$ROOT_DIR/server-data-service/nas-mm-modules" \
   --glob '!server-data-service/nas-mm-modules/**/*.go' \

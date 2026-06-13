@@ -152,57 +152,23 @@ def main() -> int:
                 if int(want_dims.get(name, 0) or 0) <= 0:
                     errors.append(f"{index_full_cfg}: nas_mm_index.collection_embedding_dims.{name} must be > 0")
 
-    # Module-local required keys: keep config-driven behavior; missing owned keys fail at install guard time.
-    module_required_keys = {
-        "text-index-module": [
-            ("config_module", "nonempty_str"),
-            ("request_timeout_ms", "positive_int"),
-            ("file_gateway_timeout_ms", "positive_int"),
-        ],
-        "thumbnail-module": [
-            ("config_module", "nonempty_str"),
-            ("request_timeout_ms", "positive_int"),
-            ("file_gateway_timeout_ms", "positive_int"),
-        ],
-        "context-gate-module": [
-            ("config_module", "nonempty_str"),
-            ("request_timeout_ms", "positive_int"),
-            ("file_gateway_timeout_ms", "positive_int"),
-        ],
-        "video-pipeline-module": [
-            ("config_module", "nonempty_str"),
-            ("request_timeout_ms", "positive_int"),
-            ("schema_version", "nonempty_str"),
-            ("heartbeat_interval_sec", "positive_int"),
-            ("heartbeat_ttl_seconds", "positive_int"),
-            ("heartbeat_subject", "nonempty_str"),
-            ("file_gateway_timeout_ms", "positive_int"),
-            ("context_gate_socket", "nonempty_str"),
-        ],
-        "animal-pipeline-module": [
-            ("config_module", "nonempty_str"),
-            ("request_timeout_ms", "positive_int"),
-            ("schema_version", "nonempty_str"),
-            ("heartbeat_interval_sec", "positive_int"),
-            ("heartbeat_ttl_seconds", "positive_int"),
-            ("heartbeat_subject", "nonempty_str"),
-            ("file_gateway_timeout_ms", "positive_int"),
-        ],
-        "face-pipeline-module": [
-            ("config_module", "nonempty_str"),
-            ("request_timeout_ms", "positive_int"),
-            ("schema_version", "nonempty_str"),
-            ("heartbeat_interval_sec", "positive_int"),
-            ("heartbeat_ttl_seconds", "positive_int"),
-            ("heartbeat_subject", "nonempty_str"),
-            ("file_gateway_timeout_ms", "positive_int"),
-        ],
-        "mm-index-module": [("config_module", "nonempty_str")],
-        "memory-index-module": [("config_module", "nonempty_str")],
-        "core-meta-module": [("config_module", "nonempty_str")],
+    # Go index modules must ship release-safe bootstrap configs only. Business
+    # dependency values live in index.module-configs.full.json / config center,
+    # not in module-local config.json where they can mask config-center drift.
+    module_config_keys = {
+        "core-meta-module": "nas_mm_core_meta",
+        "thumbnail-module": "nas_mm_thumbnail",
+        "context-gate-module": "nas_mm_context_gate",
+        "face-pipeline-module": "nas_mm_face_pipe",
+        "animal-pipeline-module": "nas_mm_animal_pipe",
+        "video-pipeline-module": "nas_mm_video_pipe",
+        "mm-index-module": "nas_mm_index",
+        "text-index-module": "nas_mm_text_index",
+        "memory-index-module": "nas_mm_memory_index",
     }
+    allowed_bootstrap_keys = {"config_module", "gateway_config_url", "request_timeout_ms"}
 
-    for mod_name, checks in module_required_keys.items():
+    for mod_name, expected_module_key in module_config_keys.items():
         cfg_path = module_root / mod_name / "configs/config.json"
         if not cfg_path.exists():
             errors.append(f"missing config file: {cfg_path}")
@@ -212,27 +178,19 @@ def main() -> int:
         except RuntimeError as exc:
             errors.append(str(exc))
             continue
-        for key, kind in checks:
-            value = cfg.get(key)
-            if kind.startswith("equals:"):
-                want = kind.split(":", 1)[1]
-                if not isinstance(value, str) or value.strip() != want:
-                    errors.append(f"{cfg_path}: {key} must equal {want!r}")
-            elif kind == "nonempty_str":
-                if not isinstance(value, str) or not value.strip():
-                    errors.append(f"{cfg_path}: {key} must be non-empty string")
-            elif kind == "positive_int":
-                if not isinstance(value, (int, float)) or int(value) <= 0:
-                    errors.append(f"{cfg_path}: {key} must be > 0")
-        if mod_name == "mm-index-module":
-            if "embedding_dim" in cfg:
-                errors.append(f"{cfg_path}: embedding_dim is forbidden; use collection_embedding_dims only")
-            dims = cfg.get("collection_embedding_dims")
-            normalized_dims = normalize_mm_index_dims(dims)
-            if normalized_dims is None:
-                errors.append(f"{cfg_path}: collection_embedding_dims is required")
-            elif want_dims and normalized_dims != want_dims:
-                errors.append(f"{cfg_path}: collection_embedding_dims must equal nas_mm_index config-center seed {want_dims}")
+        if not isinstance(cfg, dict):
+            errors.append(f"{cfg_path}: must be a JSON object")
+            continue
+        module_value = cfg.get("config_module")
+        if not isinstance(module_value, str) or module_value.strip() != expected_module_key:
+            errors.append(f"{cfg_path}: config_module must equal {expected_module_key!r}")
+        extra_keys = sorted(set(cfg) - allowed_bootstrap_keys)
+        if extra_keys:
+            errors.append(f"{cfg_path}: release config must be bootstrap-only; remove keys {extra_keys}")
+        if "request_timeout_ms" in cfg:
+            timeout_ms = cfg.get("request_timeout_ms")
+            if not isinstance(timeout_ms, (int, float)) or int(timeout_ms) <= 0:
+                errors.append(f"{cfg_path}: request_timeout_ms must be > 0 when present")
 
     try:
         socket_text = socket_defaults.read_text(encoding="utf-8")
