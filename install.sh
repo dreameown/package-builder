@@ -1660,14 +1660,68 @@ verify_nas_mm_docker_stack() {
   done
 }
 
+print_nas_mm_docker_diagnostics() {
+  local unit="nas-mm-docker.service"
+  local compose_file="$MM_DOCKER_APP_ROOT/docker-compose.yml"
+  local containers=(
+    nas-mm-gateway
+    thumbnail-module
+    memory-index-module
+  )
+  local container
+
+  echo "[install][diag] systemd status for $unit" >&2
+  systemctl status "$unit" --no-pager -n 80 >&2 || true
+  echo "[install][diag] recent journal for $unit" >&2
+  journalctl -u "$unit" -n 160 --no-pager >&2 || true
+
+  if [[ -f "$compose_file" ]]; then
+    echo "[install][diag] docker compose status for nas-mm-docker" >&2
+    docker compose -p nas-mm-docker -f "$compose_file" ps >&2 || true
+  fi
+
+  echo "[install][diag] selected nas-mm containers" >&2
+  docker ps -a \
+    --filter name=nas-mm-gateway \
+    --filter name=thumbnail-module \
+    --filter name=memory-index-module >&2 || true
+
+  for container in "${containers[@]}"; do
+    echo "[install][diag] recent logs for $container" >&2
+    docker logs --tail 80 "$container" >&2 || true
+  done
+}
+
+restart_systemd_unit_bounded() {
+  local unit="$1"
+  local timeout_s="$2"
+
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "${timeout_s}s" systemctl restart "$unit"
+    return $?
+  fi
+
+  systemctl restart "$unit"
+}
+
 verify_or_recover_nas_mm_docker_stack() {
   if verify_nas_mm_docker_stack; then
     return 0
   fi
 
-  warn "nas-mm Docker stack verification failed; restarting nas-mm-docker.service and retrying"
-  systemctl restart nas-mm-docker.service || return 1
-  verify_nas_mm_docker_stack
+  warn "nas-mm Docker stack verification failed; collecting diagnostics before one bounded restart"
+  print_nas_mm_docker_diagnostics
+  if ! restart_systemd_unit_bounded nas-mm-docker.service 180; then
+    warn "nas-mm-docker.service restart failed or timed out"
+    print_nas_mm_docker_diagnostics
+    return 1
+  fi
+  if verify_nas_mm_docker_stack; then
+    return 0
+  fi
+  warn "nas-mm Docker stack verification still failed after restart"
+  print_nas_mm_docker_diagnostics
+  return 1
 }
 
 repair_memory_index_schema_after_mm_deploy() {

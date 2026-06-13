@@ -411,6 +411,18 @@ require_copy() {
   fi
 }
 
+write_bootstrap_config() {
+  local module_key="$1"
+  local dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  cat > "$dst" <<EOF
+{
+  "config_module": "${module_key}"
+}
+EOF
+  chmod 0644 "$dst" 2>/dev/null || true
+}
+
 prune_bundle_generated_artifacts() {
   local bundle_root="$1"
   local mm_modules_root="$bundle_root/apps/nas-mm-docker/nas-mm-modules"
@@ -998,7 +1010,7 @@ mkdir -p "$BUNDLE_DIR/apps/file-gateway/bin" \
       -o "$BUNDLE_DIR/apps/file-gateway/bin/file-gateway-$TARGET_OS-$arch" ./cmd/file-gateway
   done
 )
-require_copy "$ROOT_DIR/server-data-service/file-gateway-module/configs/config.json" "$BUNDLE_DIR/apps/file-gateway/config/"
+write_bootstrap_config "nas_file_gateway" "$BUNDLE_DIR/apps/file-gateway/config/config.json"
 require_copy "$ROOT_DIR/server-data-service/file-gateway-module/configs/config.example.json" "$BUNDLE_DIR/apps/file-gateway/config/"
 require_copy "$ROOT_DIR/server-data-service/file-gateway-module/deploy/systemd/nas-file-gateway.service" "$BUNDLE_DIR/apps/file-gateway/deploy/systemd/"
 
@@ -1015,7 +1027,7 @@ mkdir -p "$BUNDLE_DIR/apps/playback-control/bin" \
       -o "$BUNDLE_DIR/apps/playback-control/bin/playback-control-$TARGET_OS-$arch" ./cmd/playback-control
   done
 )
-require_copy "$ROOT_DIR/server-data-service/playback-control-module/configs/config.json" "$BUNDLE_DIR/apps/playback-control/config/"
+write_bootstrap_config "nas_playback_control" "$BUNDLE_DIR/apps/playback-control/config/config.json"
 require_copy "$ROOT_DIR/server-data-service/playback-control-module/configs/config.example.json" "$BUNDLE_DIR/apps/playback-control/config/"
 require_copy "$ROOT_DIR/server-data-service/playback-control-module/deploy/systemd/nas-playback-control.service" "$BUNDLE_DIR/apps/playback-control/deploy/systemd/"
 

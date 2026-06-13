@@ -33,6 +33,7 @@ def main() -> int:
     module_root = root / "server-data-service/nas-mm-modules"
     root_defaults = root / "nas_all_in_one/pkg/config/defaults.go"
     socket_defaults = root / "nas_all_in_one/pkg/config/mm_nas_socket_defaults.go"
+    mm_installer = root / "build_package/mm_docker/install-mm-docker.sh"
 
     try:
         pd = load_json(project_default)
@@ -152,9 +153,11 @@ def main() -> int:
                 if int(want_dims.get(name, 0) or 0) <= 0:
                     errors.append(f"{index_full_cfg}: nas_mm_index.collection_embedding_dims.{name} must be > 0")
 
-    # Go index modules must ship release-safe bootstrap configs only. Business
+    # Go index modules must receive release-safe bootstrap configs only. Business
     # dependency values live in index.module-configs.full.json / config center,
     # not in module-local config.json where they can mask config-center drift.
+    # Source-local config.json is optional because the installer materializes the
+    # bootstrap files in the release stack.
     module_config_keys = {
         "core-meta-module": "nas_mm_core_meta",
         "thumbnail-module": "nas_mm_thumbnail",
@@ -168,10 +171,27 @@ def main() -> int:
     }
     allowed_bootstrap_keys = {"config_module", "gateway_config_url", "request_timeout_ms"}
 
+    try:
+        installer_text = mm_installer.read_text(encoding="utf-8")
+    except Exception as exc:
+        errors.append(f"failed to read MM installer {mm_installer}: {exc}")
+        installer_text = ""
+
     for mod_name, expected_module_key in module_config_keys.items():
+        mod_dir = module_root / mod_name
+        if not mod_dir.is_dir():
+            errors.append(f"missing module directory: {mod_dir}")
+            continue
+        configs_dir = mod_dir / "configs"
+        if not configs_dir.is_dir():
+            errors.append(f"missing module config directory: {configs_dir}")
+
+        materialize_call = f'write_mm_bootstrap_config {expected_module_key} "$STACK_ROOT/nas-mm-modules/{mod_name}/configs/config.json"'
+        if installer_text and materialize_call not in installer_text:
+            errors.append(f"{mm_installer}: missing bootstrap materialization for {mod_name} ({expected_module_key})")
+
         cfg_path = module_root / mod_name / "configs/config.json"
         if not cfg_path.exists():
-            errors.append(f"missing config file: {cfg_path}")
             continue
         try:
             cfg = load_json(cfg_path)
