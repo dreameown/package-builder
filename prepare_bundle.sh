@@ -1092,6 +1092,10 @@ if [[ -f "$BUILD_DIR/scripts/nas-workspace-cleanup.sh" ]]; then
   cp "$BUILD_DIR/scripts/nas-workspace-cleanup.sh" "$BUNDLE_DIR/scripts/nas-workspace-cleanup.sh"
   chmod +x "$BUNDLE_DIR/scripts/nas-workspace-cleanup.sh"
 fi
+if [[ -f "$BUILD_DIR/scripts/apply-amdgpu-stability.sh" ]]; then
+  cp "$BUILD_DIR/scripts/apply-amdgpu-stability.sh" "$BUNDLE_DIR/scripts/apply-amdgpu-stability.sh"
+  chmod +x "$BUNDLE_DIR/scripts/apply-amdgpu-stability.sh"
+fi
 if [[ -f "$BUILD_DIR/scripts/install-safe-shutdown-guard.sh" ]]; then
   cp "$BUILD_DIR/scripts/install-safe-shutdown-guard.sh" "$BUNDLE_DIR/scripts/install-safe-shutdown-guard.sh"
   chmod +x "$BUNDLE_DIR/scripts/install-safe-shutdown-guard.sh"

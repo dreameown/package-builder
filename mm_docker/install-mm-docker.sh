@@ -863,8 +863,6 @@ services:
     restart: unless-stopped
     environment:
       NAS_MM_RUNTIME: docker
-      NAS_NATS_URL: nats://nas-nats:4222
-      NAS_QDRANT_URL: http://nas-qdrant:6333
     volumes: *nas-mm-volumes
     networks:
       - nas-internal

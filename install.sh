@@ -65,6 +65,12 @@ Options:
   --source-profile <cn|global>  source mirror profile (default: cn)
   -h, --help                    show this help
 
+Docker registry credentials can be injected through environment variables:
+  NAS_DOCKER_REGISTRY_HOST           registry host (default: docker.nexusgen.one)
+  NAS_DOCKER_REGISTRY_USERNAME       pull username (default: robot$nas_pull)
+  NAS_DOCKER_REGISTRY_PASSWORD       pull password
+  NAS_DOCKER_REGISTRY_PASSWORD_FILE  file containing pull password
+
 Examples:
   sudo bash install.sh --profile dev
   sudo bash install.sh --profile full --source-profile global
@@ -142,6 +148,141 @@ INSTALL_DOCKER_IF_MISSING="${INSTALL_DOCKER_IF_MISSING:-1}"
 
 log() { echo "[install] $*"; }
 warn() { echo "[install][warn] $*" >&2; }
+
+is_mdns_virtual_interface_name() {
+  local name="$1"
+  case "$name" in
+    ""|lo|docker*|br-*|veth*|virbr*|tailscale*|tun*|tap*|wg*|zt*|cni*|flannel*|kube*|utun*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+interface_has_publishable_ipv4() {
+  local name="$1"
+  local line cidr ip
+  while IFS= read -r line; do
+    cidr="$(awk '{print $4}' <<<"$line")"
+    ip="${cidr%%/*}"
+    case "$ip" in
+      ""|127.*|169.254.*)
+        continue
+        ;;
+      *)
+        return 0
+        ;;
+    esac
+  done < <(ip -o -4 addr show dev "$name" scope global 2>/dev/null || true)
+  return 1
+}
+
+append_mdns_interface_candidate() {
+  local list="$1"
+  local name="$2"
+  if is_mdns_virtual_interface_name "$name"; then
+    printf '%s' "$list"
+    return 0
+  fi
+  if [[ ! -d "/sys/class/net/$name" ]]; then
+    printf '%s' "$list"
+    return 0
+  fi
+  if [[ "$(cat "/sys/class/net/$name/operstate" 2>/dev/null || true)" == "down" ]]; then
+    printf '%s' "$list"
+    return 0
+  fi
+  if ! interface_has_publishable_ipv4 "$name"; then
+    printf '%s' "$list"
+    return 0
+  fi
+  case ",$list," in
+    *,"$name",*)
+      printf '%s' "$list"
+      ;;
+    *)
+      if [[ -n "$list" ]]; then
+        printf '%s,%s' "$list" "$name"
+      else
+        printf '%s' "$name"
+      fi
+      ;;
+  esac
+}
+
+detect_mdns_publish_interfaces() {
+  local interfaces="" name
+  while IFS= read -r name; do
+    [[ -n "${name:-}" ]] || continue
+    interfaces="$(append_mdns_interface_candidate "$interfaces" "$name")"
+  done < <(ip route show default 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i == "dev" && i < NF) print $(i + 1) }' || true)
+
+  while IFS= read -r name; do
+    interfaces="$(append_mdns_interface_candidate "$interfaces" "$name")"
+  done < <(find /sys/class/net -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort)
+
+  printf '%s' "$interfaces"
+}
+
+configure_avahi_mdns_interfaces() {
+  local conf="/etc/avahi/avahi-daemon.conf"
+  local interfaces tmp
+  if [[ ! -f "$conf" ]]; then
+    warn "avahi config not found: $conf"
+    return 0
+  fi
+  interfaces="$(detect_mdns_publish_interfaces)"
+  if [[ -z "$interfaces" ]]; then
+    warn "no publishable LAN interface found for Avahi; keep existing mDNS interface policy"
+    return 0
+  fi
+
+  tmp="$(mktemp)"
+  awk -v allow="allow-interfaces=${interfaces}" '
+    BEGIN { in_server = 0; wrote = 0; seen_server = 0 }
+    /^\[server\]$/ {
+      if (in_server && !wrote) {
+        print allow
+        wrote = 1
+      }
+      print
+      in_server = 1
+      seen_server = 1
+      next
+    }
+    /^\[/ {
+      if (in_server && !wrote) {
+        print allow
+        wrote = 1
+      }
+      in_server = 0
+      print
+      next
+    }
+    in_server && /^allow-interfaces=/ {
+      if (!wrote) {
+        print allow
+        wrote = 1
+      }
+      next
+    }
+    { print }
+    END {
+      if (!seen_server) {
+        print ""
+        print "[server]"
+        print allow
+      } else if (in_server && !wrote) {
+        print allow
+      }
+    }
+  ' "$conf" > "$tmp"
+  install -m 0644 "$tmp" "$conf"
+  rm -f "$tmp"
+  log "configured Avahi mDNS interfaces: $interfaces"
+}
 
 # Optional ZFS datasets + /tank dirs (see scripts/init-tank-zfs-layout.sh). Safe before storage wizard:
 # script skips mkdir on rootfs unless /tank is already a mountpoint or ZFS pool is present.
@@ -444,6 +585,98 @@ EOF
   chmod 0700 "${NAS_SECRETS_DIR}" "${NAS_SECRETS_DIR}/certs" "${NAS_SECRETS_DIR}/keys" "${NAS_SECRETS_DIR}/iroh" "${NAS_IDENTITY_ROOT}" || true
 }
 
+configure_docker_registry_credentials() {
+  local registry="${NAS_DOCKER_REGISTRY_HOST:-docker.nexusgen.one}"
+  local username="${NAS_DOCKER_REGISTRY_USERNAME:-robot\$nas_pull}"
+  local password="${NAS_DOCKER_REGISTRY_PASSWORD:-}"
+  local password_file="${NAS_DOCKER_REGISTRY_PASSWORD_FILE:-}"
+  local secrets_dir="${NAS_SECRETS_DIR:-/secret}"
+  local config_dir="${NAS_CONFIG_DIR:-/etc/nas}"
+  local credentials_file="${secrets_dir}/docker-registries.json"
+  local compatibility_credentials_file="${config_dir}/docker-registries.json"
+
+  registry="$(printf '%s' "${registry}" | tr -d '\r' | xargs)"
+  username="$(printf '%s' "${username}" | tr -d '\r' | xargs)"
+  if [[ -z "${password}" && -n "${password_file}" && -f "${password_file}" ]]; then
+    password="$(head -n 1 "${password_file}" | tr -d '\r\n')"
+  fi
+  if [[ -z "${registry}" || -z "${username}" || -z "${password}" ]]; then
+    if [[ -f "${credentials_file}" ]]; then
+      chmod 0600 "${credentials_file}" 2>/dev/null || true
+      log "docker registry credentials already present: ${credentials_file}"
+      return 0
+    fi
+    if [[ -f "${compatibility_credentials_file}" ]]; then
+      mkdir -p "${secrets_dir}"
+      chmod 0700 "${secrets_dir}" 2>/dev/null || true
+      cp "${compatibility_credentials_file}" "${credentials_file}"
+      chmod 0600 "${credentials_file}" 2>/dev/null || true
+      log "docker registry credentials migrated from ${compatibility_credentials_file} to ${credentials_file}"
+      return 0
+    fi
+    log "docker registry credentials not configured; set NAS_DOCKER_REGISTRY_PASSWORD or NAS_DOCKER_REGISTRY_PASSWORD_FILE to create ${credentials_file}"
+    return 0
+  fi
+
+  mkdir -p "${secrets_dir}"
+  chmod 0700 "${secrets_dir}" 2>/dev/null || true
+  NAS_DOCKER_REGISTRY_PASSWORD_VALUE="${password}" python3 - "${credentials_file}" "${registry}" "${username}" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+host = sys.argv[2].strip()
+username = sys.argv[3].strip()
+password = os.environ.get("NAS_DOCKER_REGISTRY_PASSWORD_VALUE", "")
+
+data = {}
+if path.exists():
+    with path.open("r", encoding="utf-8") as handle:
+        content = handle.read().strip()
+        if content:
+            data = json.loads(content)
+if not isinstance(data, dict):
+    data = {}
+
+registries = data.get("registries")
+if not isinstance(registries, list):
+    registries = []
+
+next_registries = []
+replaced = False
+for item in registries:
+    if not isinstance(item, dict):
+        continue
+    if str(item.get("host") or "").strip() == host:
+        item = {"host": host, "username": username, "password": password}
+        replaced = True
+    next_registries.append(item)
+if not replaced:
+    next_registries.append({"host": host, "username": username, "password": password})
+
+data["registries"] = next_registries
+path.parent.mkdir(parents=True, exist_ok=True)
+tmp = path.with_suffix(path.suffix + ".tmp")
+with tmp.open("w", encoding="utf-8") as handle:
+    json.dump(data, handle, indent=2, ensure_ascii=False)
+    handle.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+os.chmod(path, 0o600)
+PY
+  unset NAS_DOCKER_REGISTRY_PASSWORD_VALUE
+  log "docker registry credentials written: ${credentials_file} host=${registry}"
+
+  if command -v docker >/dev/null 2>&1; then
+    if systemctl is-active --quiet docker.service 2>/dev/null || docker info >/dev/null 2>&1; then
+      printf '%s\n' "${password}" | docker login "${registry}" -u "${username}" --password-stdin >/dev/null \
+        || warn "docker login failed for registry ${registry}; credentials file is still written"
+    fi
+  fi
+}
+
 ensure_default_storaged_layout() {
   local cfg_path="${NAS_STORAGED_CONFIG_PATH:-/etc/nas/nas_storaged.json}"
   mkdir -p "$(dirname "$cfg_path")" "$NAS_DEFAULT_WEED_MOUNT_HOST" "$NAS_DEFAULT_AI_MODEL_DIR" "$NAS_DEFAULT_AI_WORKSPACE_ROOT"
@@ -482,7 +715,9 @@ canonical = {
     "enabled": True,
     "collection": "default",
     "allow_others": True,
-    "cache_capacity_mb": 512,
+    "cache_capacity_mb": 128,
+    "volume_max": 64,
+    "volume_free_warn": 2,
     "dir_auto_create": True,
     "peers": "none",
     "ports": {"master": 9333, "volume": 18080, "filer": 18888},
@@ -534,6 +769,21 @@ restart_default_storaged_pool_units() {
   if findmnt -rn /mnt/tank >/dev/null 2>&1; then
     umount /mnt/tank >/dev/null 2>&1 || umount -l /mnt/tank >/dev/null 2>&1 || warn "legacy /mnt/tank still mounted"
   fi
+}
+
+cleanup_legacy_seaweedfs_execstart_dropins() {
+  local pool_id="${1:-tank}"
+  local role unit dir dropin
+  for role in server mount; do
+    unit="seaweedfs-${pool_id}-${role}.service"
+    dir="/etc/systemd/system/${unit}.d"
+    [[ -d "$dir" ]] || continue
+    for dropin in 20-data-dir-var.conf override.conf; do
+      rm -f "$dir/$dropin"
+    done
+    rmdir "$dir" 2>/dev/null || true
+  done
+  systemctl daemon-reload >/dev/null 2>&1 || true
 }
 
 cleanup_legacy_storaged_test_units() {
@@ -741,6 +991,18 @@ WantedBy=timers.target
 EOF
 }
 
+install_amdgpu_stability_profile() {
+  local src="$BUNDLE_ROOT/scripts/apply-amdgpu-stability.sh"
+  if [[ ! -f "$src" ]]; then
+    warn "missing AMDGPU stability runner: $src"
+    return 0
+  fi
+
+  install -m 0755 "$src" /usr/local/sbin/nas-apply-amdgpu-stability
+  log "installed AMDGPU stability runner: /usr/local/sbin/nas-apply-amdgpu-stability"
+  /usr/local/sbin/nas-apply-amdgpu-stability || warn "AMDGPU stability profile apply failed"
+}
+
 wrap_systemd_execstart_for_error_logs() {
   local unit="$1"
   local module="$2"
@@ -866,6 +1128,8 @@ install_base_dependencies() {
   # Kernel headers are needed for some drivers/filesystems (e.g. ZFS DKMS or vendor drivers).
   # On minimal Debian images, headers package may not exist for the running kernel; do not fail install.
   apt-get install -y "linux-headers-$(uname -r)" || warn "linux headers not installed for $(uname -r); continue"
+  apt-get install -y pciutils || warn "pciutils not installed; continue"
+  apt-get install -y firmware-amd-graphics || warn "firmware-amd-graphics not installed; continue"
 }
 
 install_jellyfin_ffmpeg() {
@@ -2152,6 +2416,25 @@ TimeoutStopSec=30
 WantedBy=multi-user.target
 EOF
 
+  cat > /etc/systemd/system/nas-mdns-agent.service <<'EOF'
+[Unit]
+Description=NAS mDNS Host Publisher
+After=network-online.target avahi-daemon.service
+Wants=network-online.target avahi-daemon.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/nas/nas.env
+ExecStart=/usr/local/bin/nas-user mdns-agent
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=30
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
   cat > /etc/systemd/system/nas-infra-nats.service <<'EOF'
 [Unit]
 Description=NAS Infra NATS Server (Docker)
@@ -2219,8 +2502,8 @@ EOF
   cat > /etc/systemd/system/nas-stack.target <<'EOF'
 [Unit]
 Description=NAS Full Application Stack
-Wants=nas-root.service nas-user.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
-After=nas-root.service nas-user.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
+Wants=nas-root.service nas-user.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
+After=nas-root.service nas-user.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
 AllowIsolate=yes
 
 [Install]
@@ -2240,6 +2523,7 @@ action="${1:-status}"
 services=(
   nas-root.service
   nas-user.service
+  nas-mdns-agent.service
   nas-infra-nats.service
   nas-infra-qdrant.service
   nas-mm-docker.service
@@ -2258,7 +2542,7 @@ EOF
   chmod +x /usr/local/bin/nas-stackctl
 
   systemctl daemon-reload
-  systemctl enable nas-root.service nas-user.service
+  systemctl enable nas-root.service nas-user.service nas-mdns-agent.service
   systemctl enable avahi-daemon
   systemctl enable nas-stack.target
 
@@ -2352,6 +2636,7 @@ start_services() {
     fi
   fi
   systemctl restart avahi-daemon || true
+  systemctl restart nas-mdns-agent.service || systemctl start nas-mdns-agent.service || true
   systemctl start nas-infra-nats.service nas-infra-qdrant.service || true
   systemctl start nas-agent-tools-system.service || true
   systemctl start nas-file-gateway.service nas-playback-control.service || true
@@ -2529,6 +2814,7 @@ restart_core_services_strict() {
   }
   restart_unit_with_diagnostics nas-root.service
   restart_unit_with_diagnostics nas-user.service
+  restart_unit_with_diagnostics nas-mdns-agent.service
 }
 
 start_pm2_node_apps_best_effort() {
@@ -2621,6 +2907,7 @@ main() {
   validate_bundle_layout
   setup_apt_mirror_cn
   install_base_dependencies
+  configure_avahi_mdns_interfaces
   install_jellyfin_ffmpeg
   install_zfs_optional
   cleanup_legacy_nginx_static_81
@@ -2635,18 +2922,22 @@ main() {
 
   mkdir -p "$DATA_ROOT" "$INSTALL_ROOT"
   ensure_nas_env_and_dirs
+  configure_docker_registry_credentials
   ensure_default_storaged_layout
   install_error_log_wrapper
   install_index_maintenance_tools
   install_system_snapshot_tools
   install_storage_maintenance_tools
   install_workspace_cleanup_tools
+  install_amdgpu_stability_profile
   init_tank_layout_best_effort
   install_bundled_binaries
   install_etc_configs
   ensure_nas_env_and_dirs
+  configure_docker_registry_credentials
   ensure_default_storaged_layout
   cleanup_legacy_storaged_test_units
+  cleanup_legacy_seaweedfs_execstart_dropins tank
   cleanup_legacy_openclaw_unit
   deploy_node_apps
   deploy_nexusgen_client_web

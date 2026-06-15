@@ -54,9 +54,62 @@ for p in cfg.get("pools") or []:
     ports = p.get("ports") or {}
     master = int(ports.get("master") or 0)
     filer = int(ports.get("filer") or 0)
+    volume_free_warn = int(p.get("volume_free_warn") or 2)
     if pool_id and root_dir and master > 0:
-        print("\t".join([pool_id, root_dir, str(master), str(filer)]))
+        print("\t".join([pool_id, root_dir, str(master), str(filer), str(volume_free_warn)]))
 PY
+}
+
+run_seaweed_volume_capacity_check() {
+  local any=0
+  while IFS=$'\t' read -r pool_id root_dir master_port filer_port volume_free_warn; do
+    [[ -n "${pool_id:-}" ]] || continue
+    any=1
+    local master_url="http://127.0.0.1:${master_port}/dir/status"
+    local warn_at="${volume_free_warn:-2}"
+    python3 - "$pool_id" "$master_url" "$warn_at" >>"$LOG_FILE" 2>&1 <<'PY' || warn "SeaweedFS capacity check failed pool=${pool_id}"
+import json
+import sys
+import urllib.request
+
+pool_id = sys.argv[1]
+master_url = sys.argv[2]
+warn_at = int(sys.argv[3])
+
+with urllib.request.urlopen(master_url, timeout=5) as resp:
+    doc = json.loads(resp.read().decode("utf-8"))
+
+warnings = []
+
+def walk(node, path):
+    if isinstance(node, dict):
+        has_capacity = "Max" in node and ("Volumes" in node or "EcShards" in node)
+        if has_capacity:
+            max_count = int(node.get("Max") or 0)
+            volumes = int(node.get("Volumes") or 0)
+            ec_shards = int(node.get("EcShards") or 0)
+            free = max_count - volumes - ec_shards
+            if max_count > 0 and free <= warn_at:
+                url = str(node.get("Url") or node.get("PublicUrl") or "/".join(path) or "unknown")
+                warnings.append((url, free, max_count, volumes, ec_shards))
+        for key, value in node.items():
+            walk(value, path + [str(key)])
+    elif isinstance(node, list):
+        for idx, value in enumerate(node):
+            walk(value, path + [str(idx)])
+
+walk(doc, [])
+if warnings:
+    for url, free, max_count, volumes, ec_shards in warnings:
+        print(f"[seaweed-capacity][warn] pool={pool_id} volume_node={url} free={free} max={max_count} volumes={volumes} ec_shards={ec_shards} threshold={warn_at}")
+else:
+    print(f"[seaweed-capacity] pool={pool_id} ok threshold={warn_at}")
+PY
+  done < <(json_pools)
+
+  if [[ "$any" == "0" ]]; then
+    log "no enabled SeaweedFS pools found in $CONFIG_PATH"
+  fi
 }
 
 run_seaweed_vacuum() {
@@ -74,7 +127,7 @@ run_seaweed_vacuum() {
   fi
 
   local any=0
-  while IFS=$'\t' read -r pool_id root_dir master_port filer_port; do
+  while IFS=$'\t' read -r pool_id root_dir master_port filer_port volume_free_warn; do
     [[ -n "${pool_id:-}" ]] || continue
     any=1
     local master="127.0.0.1:${master_port}"
@@ -130,7 +183,7 @@ run_zfs_scrub() {
   fi
 
   local seen_pools=""
-  while IFS=$'\t' read -r pool_id root_dir master_port filer_port; do
+  while IFS=$'\t' read -r pool_id root_dir master_port filer_port volume_free_warn; do
     [[ -n "${root_dir:-}" ]] || continue
     local pool
     pool="$(zpool_for_root "$root_dir" || true)"
@@ -164,6 +217,7 @@ run_zfs_scrub() {
 case "$MODE" in
   run|"")
     log "storage maintenance begin"
+    run_seaweed_volume_capacity_check
     run_seaweed_vacuum
     run_zfs_scrub
     log "storage maintenance end"

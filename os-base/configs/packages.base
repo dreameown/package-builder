@@ -7,6 +7,7 @@ grub-efi-amd64
 grub-efi-amd64-bin
 efibootmgr
 shim-signed
+firmware-amd-graphics
 
 # Filesystems and disk tooling
 gdisk
@@ -48,4 +49,4 @@ dnsutils
 procps
 psmisc
 strace
-
+pciutils
