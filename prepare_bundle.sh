@@ -31,6 +31,7 @@ Options:
   --mm-image-download <0|1>     allow building/downloading mm docker images (default: 1)
                                 (used when MM_DOCKER_PACKAGE_IMAGES=1)
   --mm-image-force-rebuild <0|1>  force rebuild mm docker images (default: 0)
+  --llm-interaction-log <0|1>   write full LLM prompt/response JSONL on target (default: 0)
   -h, --help                    show this help
 
 Environment:
@@ -45,6 +46,7 @@ Examples:
   bash prepare_bundle.sh --no-clean
   bash prepare_bundle.sh --mm-image-download 0
   bash prepare_bundle.sh --mm-image-force-rebuild 1
+  bash prepare_bundle.sh --profile dev --llm-interaction-log 1
 USAGE
 }
 
@@ -64,6 +66,8 @@ while [[ $# -gt 0 ]]; do
       MM_DOCKER_ALLOW_DOWNLOAD="${2:-}"; shift 2 ;;
     --mm-image-force-rebuild)
       MM_DOCKER_FORCE_REBUILD_IMAGES="${2:-}"; shift 2 ;;
+    --llm-interaction-log)
+      NAS_LLM_INTERACTION_LOG_MODE="${2:-}"; shift 2 ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -73,6 +77,15 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+NAS_LLM_INTERACTION_LOG_MODE="${NAS_LLM_INTERACTION_LOG_MODE:-0}"
+case "$NAS_LLM_INTERACTION_LOG_MODE" in
+  0|1) ;;
+  *)
+    echo "[prepare] invalid --llm-interaction-log: $NAS_LLM_INTERACTION_LOG_MODE (expected: 0|1)" >&2
+    exit 2
+    ;;
+esac
 
 case "$BUNDLE_PROFILE" in
   full|dev) ;;
@@ -257,6 +270,7 @@ write_nas_env_config() {
   write_kv_line "$dst" "NAS_AUTHD_V2_WEBAUTHN_ORIGIN" "${NAS_AUTHD_V2_WEBAUTHN_ORIGIN:-https://nas-fe.nexusgen.net}"
   write_kv_line "$dst" "NAS_AUTHD_LAN_ADMIN_TOKEN" "${NAS_AUTHD_LAN_ADMIN_TOKEN:-}"
   write_kv_line "$dst" "NAS_DEBUG_SEARCH_TIMING" "${NAS_DEBUG_SEARCH_TIMING:-1}"
+  write_kv_line "$dst" "NAS_LLM_INTERACTION_LOG_MODE" "${NAS_LLM_INTERACTION_LOG_MODE:-0}"
   write_kv_line "$dst" "NAS_CONFIG_DIR" "/etc/nas"
   write_kv_line "$dst" "NAS_SECRETS_DIR" "/secret"
   write_kv_line "$dst" "NAS_STATE_DIR" "/var/lib/nas"

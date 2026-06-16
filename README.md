@@ -91,6 +91,20 @@ bash prepare_bundle.sh --source-profile global
 
 `global` 包会生成 `nas_offline_bundle_global_*`，并在包内写入 `configs/source-profile.env`，目标机直接运行 `scripts/install.sh` 也会沿用官方源；安装时仍可用 `sudo bash install.sh --source-profile cn|global` 覆盖。
 
+开发/排障时如需记录 NexusGen 发给 LLM 的完整请求与响应，可在打包时打开：
+
+```bash
+bash prepare_bundle.sh --profile dev --llm-interaction-log 1
+```
+
+安装后会写入 `NAS_LLM_INTERACTION_LOG_MODE=1`，运行时日志位置为：
+
+```text
+/var/log/nas/llm-history.jsonl
+```
+
+默认值为 `0`，生产包不会记录 prompt/response。
+
 产物在 `build_package/output/`，包含：
 - `downloads/`：第三方安装包
 - `bin/`：`iroh` 和 `nas_all_in_one` 编译二进制

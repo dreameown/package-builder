@@ -200,7 +200,7 @@ RUN if [ -n "$DEBIAN_APT_MIRROR" ]; then \
 
 COPY --from=build /opt/transmission /usr/local
 ENTRYPOINT ["transmission-daemon"]
-CMD ["--foreground", "--config-dir", "/config", "--download-dir", "/downloads", "--incomplete-dir", "/downloads/.incomplete", "--rpc-bind-address", "0.0.0.0", "--rpc-port", "9091", "--rpc-whitelist-enabled", "false", "--rpc-authentication-required", "false"]
+CMD ["--foreground", "--config-dir", "/config"]
 EOF
 }
 
@@ -221,11 +221,37 @@ build_transmission_image() {
     "$build_dir"
 }
 
+write_transmission_settings() {
+  local state_path="$1"
+  mkdir -p "$state_path"
+  jq -n \
+    --arg downloadDir "$TRANSMISSION_DOWNLOAD_MOUNT" \
+    --arg incompleteDir "$TRANSMISSION_DOWNLOAD_MOUNT/.incomplete" \
+    --arg rpcBindAddress "0.0.0.0" \
+    --arg rpcHostWhitelist "" \
+    --argjson rpcPort "$TRANSMISSION_RPC_PORT" \
+    '{
+      "download-dir": $downloadDir,
+      "incomplete-dir": $incompleteDir,
+      "incomplete-dir-enabled": true,
+      "rpc-enabled": true,
+      "rpc-bind-address": $rpcBindAddress,
+      "rpc-port": $rpcPort,
+      "rpc-whitelist-enabled": false,
+      "rpc-authentication-required": false,
+      "rpc-host-whitelist-enabled": false,
+      "rpc-host-whitelist": $rpcHostWhitelist,
+      "start-added-torrents": true,
+      "trash-original-torrent-files": false
+    }' > "$state_path/settings.json"
+}
+
 start_transmission_container() {
   local staging_path="$1"
   local state_path="$2"
 
   mkdir -p "$staging_path" "$state_path"
+  write_transmission_settings "$state_path"
   docker rm -f "$TRANSMISSION_CONTAINER" >/dev/null 2>&1 || true
   log "starting Transmission container"
   local timezone_args=()

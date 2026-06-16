@@ -421,6 +421,7 @@ EOF
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
   set_env_key NAS_WEB_STATIC_ROOT "$WEB_STATIC_ROOT"
   set_env_key NAS_NEXUSGEN_EDGE_PORT_WEB "${NAS_NEXUSGEN_EDGE_PORT_WEB:-3000}"
+  set_env_key NAS_LLM_INTERACTION_LOG_MODE "${NAS_LLM_INTERACTION_LOG_MODE:-0}"
   set_env_key NAS_SQLITE_DB_PATH /var/lib/nas/db/nas.db
   set_env_key NAS_METADATA_DB_PATH /var/lib/nas/db/metadata.db
   set_env_key NAS_SOURCE_PROFILE "$SOURCE_PROFILE"
@@ -1128,7 +1129,6 @@ install_base_dependencies() {
   # Kernel headers are needed for some drivers/filesystems (e.g. ZFS DKMS or vendor drivers).
   # On minimal Debian images, headers package may not exist for the running kernel; do not fail install.
   apt-get install -y "linux-headers-$(uname -r)" || warn "linux headers not installed for $(uname -r); continue"
-  apt-get install -y pciutils || warn "pciutils not installed; continue"
   apt-get install -y firmware-amd-graphics || warn "firmware-amd-graphics not installed; continue"
 }
 
