@@ -421,6 +421,8 @@ EOF
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
   set_env_key NAS_WEB_STATIC_ROOT "$WEB_STATIC_ROOT"
   set_env_key NAS_NEXUSGEN_EDGE_PORT_WEB "${NAS_NEXUSGEN_EDGE_PORT_WEB:-3000}"
+  set_env_key NAS_WEBDAV_ADDR "${NAS_WEBDAV_ADDR:-:58080}"
+  set_env_key NAS_WEBDAV_ROOT "${NAS_WEBDAV_ROOT:-${NAS_DEFAULT_WEED_MOUNT_HOST}/users/file-protocols/webdav}"
   set_env_key NAS_LLM_INTERACTION_LOG_MODE "${NAS_LLM_INTERACTION_LOG_MODE:-0}"
   set_env_key NAS_SQLITE_DB_PATH /var/lib/nas/db/nas.db
   set_env_key NAS_METADATA_DB_PATH /var/lib/nas/db/metadata.db
@@ -2416,6 +2418,27 @@ TimeoutStopSec=30
 WantedBy=multi-user.target
 EOF
 
+  cat > /etc/systemd/system/nas-webdavd.service <<'EOF'
+[Unit]
+Description=NAS WebDAV Service
+After=network-online.target nas-root.service
+Wants=network-online.target
+Requires=nas-root.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/nas/nas.env
+ExecStartPre=/bin/bash -lc 'for i in $(seq 1 60); do [[ -S "${NAS_AUTHD_SOCKET:-${NAS_RUN_DIR:-/run/nas}/nas-authd.sock}" ]] && exit 0; sleep 1; done; echo "nas-authd socket not ready: ${NAS_AUTHD_SOCKET:-${NAS_RUN_DIR:-/run/nas}/nas-authd.sock}" >&2; exit 1'
+ExecStart=/usr/local/bin/nas-root webdavd
+Restart=always
+RestartSec=3
+TimeoutStartSec=75
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
   cat > /etc/systemd/system/nas-mdns-agent.service <<'EOF'
 [Unit]
 Description=NAS mDNS Host Publisher
@@ -2502,8 +2525,8 @@ EOF
   cat > /etc/systemd/system/nas-stack.target <<'EOF'
 [Unit]
 Description=NAS Full Application Stack
-Wants=nas-root.service nas-user.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
-After=nas-root.service nas-user.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
+Wants=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
+After=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
 AllowIsolate=yes
 
 [Install]
@@ -2523,6 +2546,7 @@ action="${1:-status}"
 services=(
   nas-root.service
   nas-user.service
+  nas-webdavd.service
   nas-mdns-agent.service
   nas-infra-nats.service
   nas-infra-qdrant.service
@@ -2542,7 +2566,7 @@ EOF
   chmod +x /usr/local/bin/nas-stackctl
 
   systemctl daemon-reload
-  systemctl enable nas-root.service nas-user.service nas-mdns-agent.service
+  systemctl enable nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service
   systemctl enable avahi-daemon
   systemctl enable nas-stack.target
 
@@ -2814,6 +2838,7 @@ restart_core_services_strict() {
   }
   restart_unit_with_diagnostics nas-root.service
   restart_unit_with_diagnostics nas-user.service
+  restart_unit_with_diagnostics nas-webdavd.service
   restart_unit_with_diagnostics nas-mdns-agent.service
 }
 
