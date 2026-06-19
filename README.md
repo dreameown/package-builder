@@ -127,7 +127,7 @@ sudo bash install.sh
 - 部署 MM UDS 模块集（`nas-mm-gateway` + `context-gate` + `core-meta` + `animal-pipeline` + `animal-model-service` + `face-pipeline` + `face-model-service` + `thumbnail` + `mm-index` + `text-index` + `doc-ocr`）并写入宿主机服务
 - 写入 systemd 开机自启，并启用维护 timer：
   - `nas-storage-maintenance.timer`：每周低峰期执行 SeaweedFS `volume.vacuum`，并按 `NAS_ZFS_SCRUB_INTERVAL_DAYS` 对关联 ZFS pool 发起 scrub。
-  - `nas-index-maintenance.timer`：索引/向量库维护。
+  - `nas-index-maintenance.timer`：每天低峰期触发统一维护入口，执行系统 SQLite 维护（主库、metadata、download-manager）、文本/mm/memory/人脸/动物/缩略图维护、全局索引对账，以及 `nas-mm-gateway` 的 SQLite 维护（`index_state`、`file_catalog`、`dead_letters`）。
   - `nas-system-snapshot.timer`：系统诊断快照采样。
   - `nas-workspace-cleanup.timer`：每天清理 `NAS_DOCKER_WORKSPACE_ROOT` 下超过 `NAS_WORKSPACE_CLEANUP_TTL_SECONDS` 的 Agent workspace、附件和生成文件；`NAS_WORKSPACE_CLEANUP_MODE=0` 可关闭，`1` 为过期清理。
 

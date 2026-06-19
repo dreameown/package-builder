@@ -8,6 +8,14 @@
     "runtime": "Runtime services must not create tables, alter tables, create Qdrant collections, or create Qdrant payload indexes as side effects.",
     "state_tracking": "Install/upgrade tooling records applied module schema versions outside service runtime state, under the system upgrade state path."
   },
+  "sqlite_maintenance_policy": {
+    "scope": "nas_modules",
+    "runner": "nas-index-maintenance.timer",
+    "entrypoint": "/usr/local/sbin/nas-run-index-maintenance",
+    "mode": "threshold_gated",
+    "operations": ["wal_checkpoint_truncate", "vacuum_when_reclaimable"],
+    "excluded_scopes": ["cloud_modules", "marketplace_apps"]
+  },
   "nas_modules": [
     {
       "module": "nexusgen-server",
