@@ -9,7 +9,7 @@ fi
 
 mode="${NAS_WORKSPACE_CLEANUP_MODE:-1}"
 ttl_seconds="${NAS_WORKSPACE_CLEANUP_TTL_SECONDS:-86400}"
-workspace_root="${NAS_DOCKER_WORKSPACE_ROOT:-/data/tank/nas-workspaces}"
+workspace_root="${NAS_DOCKER_WORKSPACE_ROOT:-/var/lib/nas/workspaces}"
 
 if [[ "$mode" == "0" ]]; then
   echo "[nas-workspace-cleanup] disabled: mode=0"
@@ -58,6 +58,7 @@ candidates=(
   "${PPTX_OUTPUT_DIR:-$default_agent_home/generated}"
   "${DOCX_OUTPUT_DIR:-$default_agent_home/generated}"
   "${EXCEL_OUTPUT_DIR:-$default_agent_home/generated}"
+  "$root/system"
 )
 
 seen_dirs="

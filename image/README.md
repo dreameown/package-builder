@@ -123,7 +123,7 @@ setup:
 /data/tank/seaweedfs/filer
 /data/tank/seaweedfs/vol
 NAS_AI_WORKSPACE_ROOT
-/data/tank/nas-workspaces
+/var/lib/nas/workspaces
 ```
 
 SeaweedFS itself should still be initialized by the user setup/storage wizard,

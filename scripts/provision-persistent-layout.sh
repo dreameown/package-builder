@@ -515,7 +515,7 @@ write_nas_env_defaults() {
   ensure_env_key NAS_INDEX_PATH_STRIP_PREFIX "$CANONICAL_TANK"
   ensure_env_key NAS_DOCKER_DATA_DISK_SOURCE "$CANONICAL_TANK"
   ensure_env_key NAS_DOCKER_DATA_DISK_MOUNT_TARGET "$CANONICAL_TANK"
-  ensure_env_key NAS_DOCKER_WORKSPACE_ROOT "${CANONICAL_TANK}/nas-workspaces"
+  ensure_env_key NAS_DOCKER_WORKSPACE_ROOT /var/lib/nas/workspaces
   run install -m 0644 "$tmp" /etc/nas/nas.env
   rm -f "$tmp"
 }

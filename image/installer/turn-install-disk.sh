@@ -397,12 +397,16 @@ mkdir -p \
 write_install_state "$INSTALL_STATE_ROOTFS_INSTALLED"
 
 log "preparing data root for user-initialized SeaweedFS"
-mkdir -p \
+data_dirs=(
   "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_SEAWEEDFS_ROOT/master")" \
   "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_SEAWEEDFS_ROOT/filer")" \
   "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_SEAWEEDFS_ROOT/vol")" \
-  "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_AI_WORKSPACE_ROOT")" \
-  "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_DOCKER_WORKSPACE_ROOT")"
+  "$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_AI_WORKSPACE_ROOT")"
+)
+if workspace_data_dir="$(nas_default_path_under_data_mount "$MOUNT_ROOT/data" "$NAS_DEFAULT_DOCKER_WORKSPACE_ROOT")"; then
+  data_dirs+=("$workspace_data_dir")
+fi
+mkdir -p "${data_dirs[@]}"
 
 log "installing model payload"
 if [[ -d "$MODEL_PAYLOAD_DIR" ]]; then
