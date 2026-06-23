@@ -7,10 +7,15 @@ TRANSMISSION_SHA256="4c6070bdfae264a629cb2b0f1eaf567cb9c6208f9218aa446c0aee883eb
 
 DOWNLOAD_GATEWAY_APP_ID="download-gateway"
 TRANSMISSION_COMPONENT_ID="transmission"
+ARIA2_COMPONENT_ID="aria2"
 TRANSMISSION_IMAGE="nexusgen/download-gateway-transmission:${TRANSMISSION_VERSION}"
+ARIA2_IMAGE="nexusgen/download-gateway-aria2:bookworm"
 TRANSMISSION_CONTAINER="nexus_system_download-gateway_transmission"
+ARIA2_CONTAINER="nexus_system_download-gateway_aria2"
 TRANSMISSION_RPC_PORT="9091"
+ARIA2_RPC_PORT="6800"
 TRANSMISSION_DOWNLOAD_MOUNT="/downloads"
+ARIA2_DOWNLOAD_MOUNT="/downloads"
 STORE_INSTALL_ID="system-download-gateway"
 STORE_TYPE_DOCKER=1
 STORE_STATUS_RUNNING=2
@@ -204,6 +209,40 @@ CMD ["--foreground", "--config-dir", "/config"]
 EOF
 }
 
+write_aria2_dockerfile() {
+  local dockerfile="$1"
+  cat > "$dockerfile" <<'EOF'
+ARG BASE_IMAGE=debian:bookworm-slim
+FROM ${BASE_IMAGE}
+
+ARG DEBIAN_APT_MIRROR=
+ARG DEBIAN_SECURITY_MIRROR=
+RUN if [ -n "$DEBIAN_APT_MIRROR" ]; then \
+      if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|http://deb.debian.org/debian|$DEBIAN_APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+      fi; \
+      if [ -f /etc/apt/sources.list ]; then \
+        sed -i "s|http://deb.debian.org/debian|$DEBIAN_APT_MIRROR|g" /etc/apt/sources.list; \
+      fi; \
+    fi \
+ && if [ -n "$DEBIAN_SECURITY_MIRROR" ]; then \
+      if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|http://security.debian.org/debian-security|$DEBIAN_SECURITY_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+      fi; \
+      if [ -f /etc/apt/sources.list ]; then \
+        sed -i "s|http://security.debian.org/debian-security|$DEBIAN_SECURITY_MIRROR|g" /etc/apt/sources.list; \
+      fi; \
+    fi \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends aria2 ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /config /downloads
+
+ENTRYPOINT ["aria2c"]
+CMD ["--enable-rpc=true", "--rpc-listen-all=true", "--rpc-listen-port=6800", "--rpc-allow-origin-all=true", "--dir=/downloads", "--continue=true", "--input-file=/config/aria2.session", "--save-session=/config/aria2.session", "--save-session-interval=30", "--auto-save-interval=30", "--max-concurrent-downloads=5", "--max-connection-per-server=8", "--split=8", "--file-allocation=none", "--daemon=false"]
+EOF
+}
+
 build_transmission_image() {
   local archive="$1"
   local app_root="$INSTALL_ROOT/apps/download-gateway"
@@ -218,6 +257,21 @@ build_transmission_image() {
     --build-arg "DEBIAN_APT_MIRROR=$DEBIAN_APT_MIRROR_VALUE" \
     --build-arg "DEBIAN_SECURITY_MIRROR=$DEBIAN_SECURITY_MIRROR_VALUE" \
     -t "$TRANSMISSION_IMAGE" \
+    "$build_dir"
+}
+
+build_aria2_image() {
+  local app_root="$INSTALL_ROOT/apps/download-gateway"
+  local build_dir="$app_root/build/aria2"
+  mkdir -p "$build_dir"
+  write_aria2_dockerfile "$build_dir/Dockerfile"
+
+  log "building aria2 Docker image from Debian package"
+  DOCKER_BUILDKIT=1 docker build \
+    --build-arg "BASE_IMAGE=$BASE_IMAGE" \
+    --build-arg "DEBIAN_APT_MIRROR=$DEBIAN_APT_MIRROR_VALUE" \
+    --build-arg "DEBIAN_SECURITY_MIRROR=$DEBIAN_SECURITY_MIRROR_VALUE" \
+    -t "$ARIA2_IMAGE" \
     "$build_dir"
 }
 
@@ -273,28 +327,68 @@ start_transmission_container() {
     "$TRANSMISSION_IMAGE" >/dev/null
 }
 
+start_aria2_container() {
+  local staging_path="$1"
+  local transmission_state_path="$2"
+  local state_root
+  state_root="$(dirname "$transmission_state_path")"
+  local aria2_state_path="$state_root/aria2"
+
+  mkdir -p "$staging_path" "$aria2_state_path"
+  docker rm -f "$ARIA2_CONTAINER" >/dev/null 2>&1 || true
+  log "starting aria2 container"
+  local timezone_args=()
+  [[ -e /etc/localtime ]] && timezone_args+=(-v "/etc/localtime:/etc/localtime:ro")
+  [[ -e /etc/timezone ]] && timezone_args+=(-v "/etc/timezone:/etc/timezone:ro")
+
+  docker run -d \
+    --name "$ARIA2_CONTAINER" \
+    --restart unless-stopped \
+    --label "com.nexusgen.store.app_id=$DOWNLOAD_GATEWAY_APP_ID" \
+    --label "com.nexusgen.store.component_id=$ARIA2_COMPONENT_ID" \
+    --label "com.nexusgen.store.type=docker" \
+    --label "com.nexusgen.store.data_access=user_download_staging" \
+    --label "com.nexusgen.store.staging=$staging_path" \
+    --label "com.nexusgen.store.web_port=$ARIA2_RPC_PORT" \
+    "${timezone_args[@]}" \
+    -v "$aria2_state_path:/config" \
+    -v "$staging_path:$ARIA2_DOWNLOAD_MOUNT" \
+    "$ARIA2_IMAGE" >/dev/null
+}
+
 container_id() {
-  docker inspect -f '{{.Id}}' "$TRANSMISSION_CONTAINER" | cut -c1-12
+  local container="$1"
+  docker inspect -f '{{.Id}}' "$container" | cut -c1-12
 }
 
 register_store_install() {
   local db_path="$1"
-  local container="$2"
-  local staging_path="$3"
-  local config_file="$4"
+  local transmission_container="$2"
+  local aria2_container="$3"
+  local staging_path="$4"
+  local config_file="$5"
   mkdir -p "$(dirname "$db_path")"
 
   jq -n \
-    --arg componentId "$TRANSMISSION_COMPONENT_ID" \
-    --arg image "$TRANSMISSION_IMAGE" \
-    --arg containerId "$container" \
-    --arg containerName "$TRANSMISSION_CONTAINER" \
+    --arg transmissionComponentId "$TRANSMISSION_COMPONENT_ID" \
+    --arg transmissionImage "$TRANSMISSION_IMAGE" \
+    --arg transmissionContainerId "$transmission_container" \
+    --arg transmissionContainerName "$TRANSMISSION_CONTAINER" \
+    --arg aria2ComponentId "$ARIA2_COMPONENT_ID" \
+    --arg aria2Image "$ARIA2_IMAGE" \
+    --arg aria2ContainerId "$aria2_container" \
+    --arg aria2ContainerName "$ARIA2_CONTAINER" \
     --arg stagingPath "$staging_path" \
-    --arg downloadMountPath "$TRANSMISSION_DOWNLOAD_MOUNT" \
-    --argjson webPort "$TRANSMISSION_RPC_PORT" \
+    --arg transmissionDownloadMountPath "$TRANSMISSION_DOWNLOAD_MOUNT" \
+    --arg aria2DownloadMountPath "$ARIA2_DOWNLOAD_MOUNT" \
+    --argjson transmissionWebPort "$TRANSMISSION_RPC_PORT" \
+    --argjson aria2WebPort "$ARIA2_RPC_PORT" \
     '{
       appSurfaceMode: 2,
-      downloadGateway: { transmission: {} },
+      downloadGateway: {
+        transmission: {},
+        aria2: {}
+      },
       storeAppDefinition: {
         id: "download-gateway",
         name: "Download Gateway",
@@ -303,32 +397,53 @@ register_store_install() {
         category: "download",
         icon: "download",
         version: "4.1.2",
-        size: "Transmission runtime",
+        size: "Transmission + aria2 runtime",
         isOfficial: true,
         appSurfaceMode: 2,
         component: {
           id: "transmission",
           surfaceMode: 2
-        }
+        },
+        components: [
+          {
+            id: "transmission",
+            surfaceMode: 2
+          },
+          {
+            id: "aria2",
+            surfaceMode: 2
+          }
+        ]
       },
       installedComponents: [
         {
-          id: $componentId,
+          id: $transmissionComponentId,
           name: "Transmission",
           displayName: "Transmission",
-          image: $image,
-          containerId: $containerId,
-          containerName: $containerName,
-          webPort: $webPort,
+          image: $transmissionImage,
+          containerId: $transmissionContainerId,
+          containerName: $transmissionContainerName,
+          webPort: $transmissionWebPort,
           stagingPath: $stagingPath,
-          downloadMountPath: $downloadMountPath
+          downloadMountPath: $transmissionDownloadMountPath
+        },
+        {
+          id: $aria2ComponentId,
+          name: "aria2",
+          displayName: "aria2",
+          image: $aria2Image,
+          containerId: $aria2ContainerId,
+          containerName: $aria2ContainerName,
+          webPort: $aria2WebPort,
+          stagingPath: $stagingPath,
+          downloadMountPath: $aria2DownloadMountPath
         }
       ]
     }' > "$config_file"
 
   python3 - \
     "$db_path" \
-    "$container" \
+    "$transmission_container" \
     "$config_file" \
     "$STORE_INSTALL_ID" \
     "$DOWNLOAD_GATEWAY_APP_ID" \
@@ -425,10 +540,17 @@ main() {
   trap '[[ -z "$CONFIG_FILE" ]] || rm -f "$CONFIG_FILE"' EXIT
 
   build_transmission_image "$archive"
+  build_aria2_image
   start_transmission_container "$STAGING_PATH" "$STATE_PATH"
-  register_store_install "$DB_PATH" "$(container_id)" "$STAGING_PATH" "$CONFIG_FILE"
+  start_aria2_container "$STAGING_PATH" "$STATE_PATH"
+  register_store_install \
+    "$DB_PATH" \
+    "$(container_id "$TRANSMISSION_CONTAINER")" \
+    "$(container_id "$ARIA2_CONTAINER")" \
+    "$STAGING_PATH" \
+    "$CONFIG_FILE"
 
-  log "registered $DOWNLOAD_GATEWAY_APP_ID/$TRANSMISSION_COMPONENT_ID in $DB_PATH"
+  log "registered $DOWNLOAD_GATEWAY_APP_ID components in $DB_PATH"
 }
 
 main "$@"

@@ -1684,7 +1684,7 @@ install_download_gateway_runtime() {
     exit 1
   fi
   chmod +x "$script" 2>/dev/null || true
-  log "installing download gateway runtime (Transmission)"
+  log "installing download gateway runtimes"
   bash "$script" \
     --bundle-root "$BUNDLE_ROOT" \
     --install-root "$INSTALL_ROOT" \
