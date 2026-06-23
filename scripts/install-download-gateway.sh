@@ -335,6 +335,7 @@ start_aria2_container() {
   local aria2_state_path="$state_root/aria2"
 
   mkdir -p "$staging_path" "$aria2_state_path"
+  touch "$aria2_state_path/aria2.session"
   docker rm -f "$ARIA2_CONTAINER" >/dev/null 2>&1 || true
   log "starting aria2 container"
   local timezone_args=()
@@ -354,6 +355,24 @@ start_aria2_container() {
     -v "$aria2_state_path:/config" \
     -v "$staging_path:$ARIA2_DOWNLOAD_MOUNT" \
     "$ARIA2_IMAGE" >/dev/null
+}
+
+wait_container_running() {
+  local container="$1"
+  local deadline=$((SECONDS + 20))
+  local state
+  while (( SECONDS <= deadline )); do
+    state="$(docker inspect -f '{{.State.Running}} {{.State.Restarting}} {{.State.ExitCode}}' "$container" 2>/dev/null || true)"
+    if [[ "$state" == "true false 0" ]]; then
+      return 0
+    fi
+    if [[ "$state" == "false false "* ]]; then
+      break
+    fi
+    sleep 1
+  done
+  docker logs --tail 80 "$container" >&2 || true
+  die "container did not reach running state: $container"
 }
 
 container_id() {
@@ -543,6 +562,8 @@ main() {
   build_aria2_image
   start_transmission_container "$STAGING_PATH" "$STATE_PATH"
   start_aria2_container "$STAGING_PATH" "$STATE_PATH"
+  wait_container_running "$TRANSMISSION_CONTAINER"
+  wait_container_running "$ARIA2_CONTAINER"
   register_store_install \
     "$DB_PATH" \
     "$(container_id "$TRANSMISSION_CONTAINER")" \
