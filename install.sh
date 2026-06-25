@@ -402,6 +402,13 @@ EOF
     esac
   }
 
+  # Load the current file before converging keys. The installer calls this
+  # function before and after copying bundle-provided etc_config; without this
+  # reload the second pass can overwrite freshly installed values with stale
+  # shell variables from the first pass.
+  # shellcheck source=/dev/null
+  source "$env_file"
+
   generate_nas_secret() {
     if command -v openssl >/dev/null 2>&1; then
       openssl rand -hex 32
