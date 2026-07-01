@@ -10,6 +10,7 @@ CREATE TABLE files (
   owner_user_id TEXT NOT NULL DEFAULT '',
   is_public INTEGER NOT NULL DEFAULT 0,
   acl_epoch INTEGER NOT NULL DEFAULT 0,
+  event_generation INTEGER NOT NULL DEFAULT 0,
   cover_json TEXT,
   updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
