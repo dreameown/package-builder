@@ -72,6 +72,20 @@ scan_regex() {
   return "$found"
 }
 
+file_has_regex() {
+  local pattern="$1"
+  local file="$2"
+
+  [[ -f "$file" ]] || return 1
+  if command -v rg >/dev/null 2>&1; then
+    rg -q "$pattern" "$file"
+    return $?
+  fi
+
+  perl -e 'exit((-T shift) ? 0 : 1)' "$file" 2>/dev/null || return 1
+  PATTERN="$pattern" perl -ne 'BEGIN { $p = $ENV{"PATTERN"}; $found = 0 } if (/$p/) { $found = 1; last } END { exit($found ? 0 : 1) }' "$file"
+}
+
 # The AI model root is owned by nas-config at runtime and seeded by
 # build_package/scripts/nas-path-defaults.sh during install packaging. Keep it
 # out of runtime env files, compose files, and ad-hoc installers.
@@ -113,6 +127,60 @@ fi
 if scan_regex 'NAS_(NATS|QDRANT)_URL[[:space:]]*:' \
   "$ROOT_DIR/build_package/mm_docker/install-mm-docker.sh"; then
   fail "MM Docker compose generation must not inject NATS/Qdrant URLs through environment"
+fi
+
+if ! file_has_regex 'AI_INSTALL_SYSTEMD_START_MODE=defer' "$ROOT_DIR/build_package/install.sh"; then
+  fail "offline installer must defer AI systemd service start until start_services"
+fi
+
+if ! file_has_regex 'START_MODE=.*AI_INSTALL_SYSTEMD_START_MODE' "$ROOT_DIR/server-data-service/ai-system/scripts/install-systemd.sh"; then
+  fail "AI systemd installer must support deferred service start"
+fi
+
+if ! file_has_regex '^AI_LLM_BUILD_LOCAL=1$' "$ROOT_DIR/server-data-service/ai-system/config/runtime.env"; then
+  fail "full AI runtime must default to local LLM image build"
+fi
+
+if scan_regex 'NAS_DOCKER_REGISTRY_ORIGIN_IP|managed docker registry origin|configure_docker_registry_origin_host' \
+  "$ROOT_DIR/build_package" \
+  --glob '!build_package/output/**' \
+  --glob '!build_package/scripts/check_config_source_contracts.sh' \
+  --glob '!scripts/check_config_source_contracts.sh'; then
+  fail "installer must not rewrite host resolution for Docker registry access"
+fi
+
+if ! file_has_regex 'verify_docker_registry_pull_contract' "$ROOT_DIR/build_package/install.sh"; then
+  fail "installer must verify Docker registry pull contract through the normal registry hostname"
+fi
+
+if ! SOURCE_PROFILE=cn bash -c '
+  source "$1"
+  apply_source_profile_defaults
+  [[ "$NAS_DOCKERHUB_IMAGE_PREFIX" == "" ]] &&
+  [[ "$NAS_DOCKERHUB_FALLBACK_IMAGE_PREFIX" == "docker1.nexusgen.one/dockerhub" ]] &&
+  [[ "$MM_DOCKER_DEBIAN_IMAGE" == "debian:bookworm-slim" ]] &&
+  [[ "$MM_DOCKER_PYTHON_IMAGE" == "python:3.11-slim" ]] &&
+  [[ "$AI_LLM_BUILD_BASE_IMAGE" == "ubuntu:24.04" ]] &&
+  [[ "$AI_EMBED_IMAGE" == "michaelf34/infinity:latest-cpu" ]] &&
+  [[ "$AGENT_TOOLS_SYSTEM_BASE_IMAGE" == "node:20-bookworm-slim" ]]
+' _ "$ROOT_DIR/build_package/scripts/source-profile.sh"; then
+  fail "cn source profile must keep Docker Hub image names primary and use Harbor only as fallback"
+fi
+
+if ! file_has_regex 'MM_DOCKER_SERVICE_START_MODE=defer' "$ROOT_DIR/build_package/install.sh"; then
+  fail "offline installer must defer MM Docker service start until start_services"
+fi
+
+if ! file_has_regex 'MM_DOCKER_SERVICE_START_MODE=.*defer' "$ROOT_DIR/build_package/mm_docker/install-mm-docker.sh"; then
+  fail "MM Docker installer must support deferred service start"
+fi
+
+if file_has_regex 'systemctl restart nas-agent-tools-system\\.service' "$ROOT_DIR/build_package/install.sh"; then
+  fail "agent-tools service must not restart during deploy; start it from start_services"
+fi
+
+if file_has_regex 'systemctl mask zfs-' "$ROOT_DIR/build_package/install.sh"; then
+  fail "installer must not mask distribution-owned optional ZFS units"
 fi
 
 if scan_regex '"(listen_unix_socket|socket_path|mm_index_socket|file_gateway_socket|model_service_socket|doc_ocr_socket|face_pipeline_socket|animal_pipeline_socket)"[[:space:]]*:[[:space:]]*"/run/nas' \

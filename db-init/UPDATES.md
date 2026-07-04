@@ -1,6 +1,6 @@
 # NAS Database Update Contract
 
-This directory contains fresh-install schema init and future versioned update entrypoints for NAS-side modules.
+NAS-side modules keep fresh-install schema init and future versioned update entrypoints in their own `db-init/` source directories. The build package stages those module-owned sources into the release artifact.
 
 ## Fresh Install
 
@@ -15,9 +15,8 @@ Services must start after these scripts succeed. Services do not create or alter
 
 When a future release changes a table, payload index, vector dimension, Qdrant collection option, or other database structure:
 
-1. Update the module's source schema.
-2. Update the module's clean `schema.sql`.
-3. Add a module-owned versioned update script under the path declared by `update-contract.json`.
+1. Update the module's local `db-init/schema.sql`.
+2. Add a module-owned versioned update script under the module's local `db-init/updates/` path declared by `update-contract.json`.
 4. For Qdrant structure changes, add the script under the module's `qdrant_updates_dir`.
 5. Bump the module schema version recorded by the upgrade tooling.
 6. Let `build_package/prepare_bundle.sh` package the contract and all update scripts into the offline/update bundle.

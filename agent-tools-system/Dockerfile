@@ -1,4 +1,5 @@
-FROM node:20-bookworm-slim
+ARG BASE_IMAGE=node:20-bookworm-slim
+FROM ${BASE_IMAGE}
 
 ENV NODE_ENV=production \
     AGENT_TOOLS_SERVICE_NAME=agent-tools \

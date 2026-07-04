@@ -130,6 +130,7 @@ if [[ -f "$ENV_FILE" ]]; then
   # shellcheck source=/dev/null
   source "$ENV_FILE"
 fi
+apply_source_profile_defaults
 
 TARGET_OS="${TARGET_OS:-linux}"
 TARGET_ARCHS="${TARGET_ARCHS:-amd64 arm64}"
@@ -981,11 +982,14 @@ chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/source-profile.sh"
 chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/nas-path-defaults.sh"
 require_copy "$BUILD_DIR/scripts/source-profile.sh" "$BUNDLE_DIR/scripts/source-profile.sh"
 require_copy "$BUILD_DIR/scripts/nas-path-defaults.sh" "$BUNDLE_DIR/scripts/nas-path-defaults.sh"
+require_copy "$BUILD_DIR/scripts/stage-db-init-from-sources.py" "$BUNDLE_DIR/scripts/stage-db-init-from-sources.py"
+require_copy "$BUILD_DIR/scripts/resolve-mm-module-config.py" "$BUNDLE_DIR/scripts/resolve-mm-module-config.py"
 chmod +x "$BUNDLE_DIR/scripts/source-profile.sh"
-python3 "$BUILD_DIR/scripts/validate-db-update-contract.py" "$BUILD_DIR/db-init"
-require_copy "$BUILD_DIR/db-init/" "$BUNDLE_DIR/db-init/"
+chmod +x "$BUNDLE_DIR/scripts/resolve-mm-module-config.py"
+python3 "$BUILD_DIR/scripts/stage-db-init-from-sources.py" "$BUILD_DIR/db-init/update-contract.json" "$ROOT_DIR" "$BUNDLE_DIR/db-init"
 find "$BUNDLE_DIR/db-init" -type f -name '*.sh' -exec chmod +x {} \;
-require_copy "$BUILD_DIR/db-init/update-contract.json" "$BUNDLE_DIR/configs/db-update-contract.json"
+python3 "$BUILD_DIR/scripts/validate-db-update-contract.py" "$BUNDLE_DIR/db-init" --repo-root "$ROOT_DIR"
+require_copy "$BUNDLE_DIR/db-init/update-contract.json" "$BUNDLE_DIR/configs/db-update-contract.json"
 
 # Copy nas-mm-gateway and mm modules as Docker build contexts. Runtime is
 # containerized and communicates through Unix sockets; no container ports are published.

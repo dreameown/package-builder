@@ -66,7 +66,7 @@ Options:
   -h, --help                    show this help
 
 Docker registry credentials can be injected through environment variables:
-  NAS_DOCKER_REGISTRY_HOST           registry host (default: docker.nexusgen.one)
+  NAS_DOCKER_REGISTRY_HOST           registry host (default: docker1.nexusgen.one)
   NAS_DOCKER_REGISTRY_USERNAME       pull username (default: robot$nas_pull)
   NAS_DOCKER_REGISTRY_PASSWORD       pull password
   NAS_DOCKER_REGISTRY_PASSWORD_FILE  file containing pull password
@@ -120,6 +120,7 @@ else
   # shellcheck source=scripts/nas-path-defaults.sh
   source "$BUNDLE_ROOT/scripts/nas-path-defaults.sh"
 fi
+DB_SCHEMA_STATE_DB="${NAS_STATE_DIR:-/var/lib/nas}/db/schema-state.sqlite"
 NAS_DEFAULT_AGENT_RUNTIME_HOME="${NAS_DEFAULT_AGENT_RUNTIME_HOME:-${NAS_DEFAULT_DOCKER_WORKSPACE_ROOT}/intelligent-agent}"
 NAS_DEFAULT_AGENT_WORKSPACE_DIR="${NAS_DEFAULT_AGENT_WORKSPACE_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/workspaces}"
 NAS_DEFAULT_AGENT_ATTACHMENT_DIR="${NAS_DEFAULT_AGENT_ATTACHMENT_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/attachments}"
@@ -596,7 +597,7 @@ EOF
 }
 
 configure_docker_registry_credentials() {
-  local registry="${NAS_DOCKER_REGISTRY_HOST:-docker.nexusgen.one}"
+  local registry="${NAS_DOCKER_REGISTRY_HOST:-docker1.nexusgen.one}"
   local username="${NAS_DOCKER_REGISTRY_USERNAME:-robot\$nas_pull}"
   local password="${NAS_DOCKER_REGISTRY_PASSWORD:-}"
   local password_file="${NAS_DOCKER_REGISTRY_PASSWORD_FILE:-}"
@@ -681,10 +682,183 @@ PY
 
   if command -v docker >/dev/null 2>&1; then
     if systemctl is-active --quiet docker.service 2>/dev/null || docker info >/dev/null 2>&1; then
-      printf '%s\n' "${password}" | docker login "${registry}" -u "${username}" --password-stdin >/dev/null \
-        || warn "docker login failed for registry ${registry}; credentials file is still written"
+      verify_docker_registry_pull_contract "${registry}" "${username}" "${password}"
+      if ! printf '%s\n' "${password}" | docker login "${registry}" -u "${username}" --password-stdin >/dev/null 2>&1; then
+        warn "docker login failed for registry ${registry}; credentials file is still written"
+      fi
     fi
   fi
+}
+
+verify_docker_registry_pull_contract() {
+  local registry="$1"
+  local username="$2"
+  local password="$3"
+  [[ -n "${registry}" ]] || return 0
+
+  local -a images=(
+    "${MM_DOCKER_ALPINE_IMAGE:-}"
+    "${MM_DOCKER_PYTHON_IMAGE:-}"
+    "${MM_DOCKER_DEBIAN_IMAGE:-}"
+    "${AGENT_TOOLS_SYSTEM_BASE_IMAGE:-}"
+  )
+  if install_uses_ai_docker_runtime; then
+    images+=(
+      "${AI_LLM_BUILD_BASE_IMAGE:-}"
+      "${AI_EMBED_IMAGE:-}"
+    )
+  fi
+  local image image_payload=""
+  local -A checked=()
+  for image in "${images[@]}"; do
+    [[ -n "${image}" ]] || continue
+    [[ "${image}" == "${registry}/"* ]] || continue
+    [[ -z "${checked[$image]+x}" ]] || continue
+    checked[$image]=1
+    image_payload+="${image}"$'\n'
+  done
+  [[ -n "${image_payload}" ]] || return 0
+
+  NAS_DOCKER_REGISTRY_VERIFY_IMAGES="${image_payload}" \
+  NAS_DOCKER_REGISTRY_VERIFY_PASSWORD="${password}" \
+    python3 - "${registry}" "${username}" <<'PY'
+import base64
+import json
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+registry = sys.argv[1].strip()
+username = sys.argv[2].strip()
+password = os.environ.get("NAS_DOCKER_REGISTRY_VERIFY_PASSWORD", "")
+images = [line.strip() for line in os.environ.get("NAS_DOCKER_REGISTRY_VERIFY_IMAGES", "").splitlines() if line.strip()]
+timeout_seconds = 15
+ctx = ssl.create_default_context()
+
+
+def fail(message: str) -> None:
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
+
+
+def parse_image(image):
+    prefix = registry + "/"
+    if not image.startswith(prefix):
+        raise ValueError(f"image is not under registry {registry}: {image}")
+    ref = image[len(prefix):]
+    last_slash = ref.rfind("/")
+    last_colon = ref.rfind(":")
+    if last_colon > last_slash:
+        return ref[:last_colon], ref[last_colon + 1:]
+    return ref, "latest"
+
+
+def request(url, method="GET", headers=None, read_body=True):
+    req = urllib.request.Request(url, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds, context=ctx) as resp:
+            return resp.status, dict(resp.headers), resp.read() if read_body else b""
+    except urllib.error.HTTPError as exc:
+        return exc.code, dict(exc.headers), exc.read(800) if read_body else b""
+    except Exception as exc:
+        fail(f"[install] Docker registry pull contract check failed: {type(exc).__name__}: {exc}")
+
+
+basic = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+accept = ", ".join([
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.oci.image.index.v1+json",
+])
+
+for image in images:
+    try:
+        repo, tag = parse_image(image)
+    except ValueError as exc:
+        fail(f"[install] Docker registry pull contract check failed: {exc}")
+
+    token_url = "https://" + registry + "/service/token?" + urllib.parse.urlencode({
+        "service": "harbor-registry",
+        "scope": f"repository:{repo}:pull",
+    })
+    status, _, body = request(token_url, headers={"Authorization": "Basic " + basic})
+    if status != 200:
+        fail(
+            f"[install] Docker registry pull contract failed for {image}: token status={status}. "
+            f"Fix Harbor robot permissions or registry token endpoint for {registry}."
+        )
+    try:
+        token = json.loads(body.decode("utf-8")).get("token")
+    except Exception as exc:
+        fail(f"[install] Docker registry pull contract failed for {image}: invalid token response: {exc}")
+    if not token:
+        fail(f"[install] Docker registry pull contract failed for {image}: empty token")
+
+    manifest_url = f"https://{registry}/v2/{repo}/manifests/{tag}"
+    status, headers, body = request(
+        manifest_url,
+        method="HEAD",
+        headers={"Authorization": "Bearer " + token, "Accept": accept},
+        read_body=False,
+    )
+    if status != 200:
+        fail(
+            f"[install] Docker registry pull contract failed for {image}: manifest status={status}. "
+            f"Fix Harbor repository/tag availability or edge proxy for {registry}."
+        )
+    digest = headers.get("Docker-Content-Digest") or headers.get("docker-content-digest")
+    if not digest:
+        fail(f"[install] Docker registry pull contract failed for {image}: manifest digest header missing")
+PY
+  unset NAS_DOCKER_REGISTRY_VERIFY_IMAGES NAS_DOCKER_REGISTRY_VERIFY_PASSWORD
+}
+
+dockerhub_fallback_image() {
+  local image="$1"
+  local fallback_prefix="${NAS_DOCKERHUB_FALLBACK_IMAGE_PREFIX:-}"
+  local ref repo tag
+  [[ -n "$fallback_prefix" ]] || return 1
+  case "$image" in
+    *://*|/*|*/*/*/*) return 1 ;;
+  esac
+  ref="$image"
+  tag="latest"
+  if [[ "${ref##*/}" == *:* ]]; then
+    tag="${ref##*:}"
+    repo="${ref%:*}"
+  else
+    repo="$ref"
+  fi
+  case "$repo" in
+    */*) printf '%s/%s:%s\n' "$fallback_prefix" "$repo" "$tag" ;;
+    *) printf '%s/library/%s:%s\n' "$fallback_prefix" "$repo" "$tag" ;;
+  esac
+}
+
+ensure_docker_image_available_with_fallback() {
+  local image="$1"
+  local fallback_image=""
+  [[ -n "$image" ]] || return 0
+  command -v docker >/dev/null 2>&1 || return 0
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    return 0
+  fi
+  if docker pull "$image"; then
+    return 0
+  fi
+  fallback_image="$(dockerhub_fallback_image "$image" || true)"
+  if [[ -n "$fallback_image" ]]; then
+    warn "primary Docker pull failed for ${image}; try fallback ${fallback_image}"
+    if docker pull "$fallback_image"; then
+      docker tag "$fallback_image" "$image"
+      return 0
+    fi
+  fi
+  return 1
 }
 
 ensure_default_storaged_layout() {
@@ -1185,13 +1359,17 @@ install_zfs_optional() {
 
   if modprobe zfs >/dev/null 2>&1; then
     log "zfs kernel module loaded"
+    systemctl unmask zfs-load-module.service zfs-import-cache.service zfs-mount.service zfs-share.service >/dev/null 2>&1 || true
+    systemctl reset-failed zfs-load-module.service zfs-import-cache.service zfs-mount.service zfs-share.service >/dev/null 2>&1 || true
     return 0
   fi
 
   warn "zfs kernel module not available on this kernel, continue without ZFS"
-  # Avoid repeated boot-time noise when module is unavailable.
-  systemctl disable zfs-load-module.service zfs-import-cache.service zfs-mount.service zfs-share.service >/dev/null 2>&1 || true
-  systemctl mask zfs-load-module.service zfs-import-cache.service zfs-mount.service zfs-share.service >/dev/null 2>&1 || true
+  # Avoid repeated boot-time noise when module is unavailable, without masking
+  # distribution-owned ZFS units. Masking makes optional storage support look
+  # like a hard system failure and can survive later kernel/ZFS repairs.
+  systemctl disable --now zfs-load-module.service zfs-import-cache.service zfs-mount.service zfs-share.service >/dev/null 2>&1 || true
+  systemctl reset-failed zfs-load-module.service zfs-import-cache.service zfs-mount.service zfs-share.service >/dev/null 2>&1 || true
 }
 
 cleanup_legacy_nginx_static_81() {
@@ -1636,6 +1814,7 @@ install_bundled_ai_model_artifacts() {
 
 install_agent_tools_system_once() {
   local src="$APPS_DIR/agent-tools-system"
+  local agent_tools_base_image="${AGENT_TOOLS_SYSTEM_BASE_IMAGE:-node:20-bookworm-slim}"
   if [[ ! -d "$src" ]]; then
     echo "[install][error] agent-tools-system bundle dir missing: $src" >&2
     exit 1
@@ -1673,10 +1852,13 @@ TimeoutStopSec=45
 WantedBy=multi-user.target
 EOF
 
-  ( cd "$AGENT_TOOLS_APP_ROOT" && docker build -t nexusgen/agent-tools-system:latest . )
+  ensure_docker_image_available_with_fallback "$agent_tools_base_image" || {
+    echo "[install][error] agent-tools base image unavailable: ${agent_tools_base_image}" >&2
+    exit 1
+  }
+  ( cd "$AGENT_TOOLS_APP_ROOT" && docker build --build-arg "BASE_IMAGE=$agent_tools_base_image" -t nexusgen/agent-tools-system:latest . )
   systemctl daemon-reload
   systemctl enable nas-agent-tools-system.service
-  systemctl restart nas-agent-tools-system.service
 }
 
 install_download_gateway_runtime() {
@@ -1692,6 +1874,10 @@ install_download_gateway_runtime() {
   fi
   chmod +x "$script" 2>/dev/null || true
   log "installing download gateway runtimes"
+  ensure_docker_image_available_with_fallback "$gateway_base_image" || {
+    echo "[install][error] download gateway base image unavailable: ${gateway_base_image}" >&2
+    exit 1
+  }
   bash "$script" \
     --bundle-root "$BUNDLE_ROOT" \
     --install-root "$INSTALL_ROOT" \
@@ -1794,6 +1980,8 @@ deploy_ai_module() {
     sed -i \
       -e "s|^AI_LLM_BUILD_BASE_IMAGE=.*|AI_LLM_BUILD_BASE_IMAGE=${AI_LLM_BUILD_BASE_IMAGE}|" \
       -e "s|^AI_LLM_BUILD_APT_MIRROR=.*|AI_LLM_BUILD_APT_MIRROR=${AI_LLM_BUILD_APT_MIRROR}|" \
+      -e "s|^AI_EMBED_IMAGE=.*|AI_EMBED_IMAGE=${AI_EMBED_IMAGE}|" \
+      -e "s|^NAS_DOCKERHUB_FALLBACK_IMAGE_PREFIX=.*|NAS_DOCKERHUB_FALLBACK_IMAGE_PREFIX=${NAS_DOCKERHUB_FALLBACK_IMAGE_PREFIX}|" \
       "$AI_APP_ROOT/config/runtime.env"
   fi
   chmod +x "$AI_APP_ROOT/scripts/start-ai-module.sh" "$AI_APP_ROOT/scripts/stop-ai-module.sh" "$AI_APP_ROOT/scripts/install-systemd.sh"
@@ -1822,7 +2010,10 @@ deploy_ai_module() {
   if install_uses_ai_docker_runtime; then
     ai_docker_runtime="1"
   fi
-  AI_INSTALL_ROOT="$AI_APP_ROOT" AI_ENABLE_DOCKER_RUNTIME="$ai_docker_runtime" "$AI_APP_ROOT/scripts/install-systemd.sh"
+  AI_INSTALL_ROOT="$AI_APP_ROOT" \
+    AI_ENABLE_DOCKER_RUNTIME="$ai_docker_runtime" \
+    AI_INSTALL_SYSTEMD_START_MODE=defer \
+    "$AI_APP_ROOT/scripts/install-systemd.sh"
 }
 
 cleanup_remote_distributed_app_installers() {
@@ -1869,6 +2060,7 @@ deploy_nas_mm_docker_stack() {
     MM_DOCKER_REBUILD_IMAGES="${MM_DOCKER_REBUILD_IMAGES:-$default_mm_rebuild}" \
     MM_DOCKER_REBUILD_MODE="${MM_DOCKER_REBUILD_MODE:-$default_mm_rebuild_mode}" \
     MM_DOCKER_REBUILD_SERVICES="${MM_DOCKER_REBUILD_SERVICES:-$default_mm_rebuild_services}" \
+    MM_DOCKER_SERVICE_START_MODE=defer \
     "$MM_DOCKER_APP_ROOT/install-mm-docker.sh" --stack-root "$MM_DOCKER_APP_ROOT"
   else
     echo "[install][error] install-mm-docker.sh missing under $MM_DOCKER_APP_ROOT" >&2
@@ -2022,10 +2214,214 @@ sqlite_db_is_valid() {
   sqlite3 "$db_path" "PRAGMA quick_check;" >/dev/null
 }
 
+ensure_sqlite_schema_state_db() {
+  mkdir -p "$(dirname "$DB_SCHEMA_STATE_DB")"
+  sqlite3 "$DB_SCHEMA_STATE_DB" <<'SQL'
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS db_schema_updates (
+  module TEXT NOT NULL,
+  update_file TEXT NOT NULL,
+  checksum TEXT NOT NULL,
+  applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (module, update_file)
+);
+SQL
+}
+
+file_sha256() {
+  local file_path="$1"
+  sha256sum "$file_path" | awk '{print $1}'
+}
+
+sqlite_schema_update_is_applied() {
+  local module="$1" update_file="$2" checksum="$3"
+  local existing_checksum
+  existing_checksum="$(sqlite3 "$DB_SCHEMA_STATE_DB" \
+    "SELECT checksum FROM db_schema_updates WHERE module = $(sqlite_quote "$module") AND update_file = $(sqlite_quote "$update_file") LIMIT 1;")"
+  if [[ -z "$existing_checksum" ]]; then
+    return 1
+  fi
+  if [[ "$existing_checksum" != "$checksum" ]]; then
+    echo "[install][error] db-init ${module}: update checksum changed after being applied: ${update_file}" >&2
+    exit 1
+  fi
+  return 0
+}
+
+sqlite_quote() {
+  local value="$1"
+  printf "'%s'" "${value//\'/\'\'}"
+}
+
+record_sqlite_schema_update_applied() {
+  local module="$1" update_file="$2" checksum="$3"
+  sqlite3 "$DB_SCHEMA_STATE_DB" \
+    "INSERT OR REPLACE INTO db_schema_updates (module, update_file, checksum, applied_at) VALUES ($(sqlite_quote "$module"), $(sqlite_quote "$update_file"), $(sqlite_quote "$checksum"), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));"
+}
+
+run_sqlite_schema_update_file() {
+  local module="$1" db_path="$2" update_path="$3"
+  case "$update_path" in
+    *.sql)
+      sqlite3 "$db_path" "PRAGMA busy_timeout=30000;"
+      sqlite3 "$db_path" < "$update_path"
+      ;;
+    *.sh)
+      if [[ ! -x "$update_path" ]]; then
+        chmod +x "$update_path"
+      fi
+      "$update_path" "$db_path"
+      ;;
+    *)
+      echo "[install][error] db-init ${module}: unsupported update file: $update_path" >&2
+      exit 1
+      ;;
+  esac
+}
+
+mark_sqlite_module_updates_applied() {
+  local module="$1" updates_rel="$2"
+  local updates_path="$DB_INIT_DIR/$updates_rel"
+  local update_path update_file checksum
+  [[ -d "$updates_path" ]] || return 0
+  ensure_sqlite_schema_state_db
+  while IFS= read -r update_path; do
+    update_file="$(basename "$update_path")"
+    checksum="$(file_sha256 "$update_path")"
+    record_sqlite_schema_update_applied "$module" "$update_file" "$checksum"
+  done < <(find "$updates_path" -maxdepth 1 -type f \( -name '*.sql' -o -name '*.sh' \) | sort)
+}
+
+run_sqlite_module_updates() {
+  local module="$1" updates_rel="$2" db_path="$3"
+  local updates_path="$DB_INIT_DIR/$updates_rel"
+  local update_path update_file checksum
+
+  if [[ -z "$updates_rel" || "$updates_rel" == "null" ]]; then
+    log "db-init ${module}: updates_dir not declared; skip SQLite updates"
+    return 0
+  fi
+  if [[ -z "$db_path" || "$db_path" == "null" ]]; then
+    log "db-init ${module}: clean_db_path not declared; skip SQLite updates"
+    return 0
+  fi
+  if [[ ! -d "$updates_path" ]]; then
+    echo "[install][error] db-init ${module}: updates_dir missing: $updates_rel" >&2
+    exit 1
+  fi
+  if [[ ! -f "$db_path" ]]; then
+    echo "[install][error] db-init ${module}: database missing before updates: $db_path" >&2
+    exit 1
+  fi
+  if ! sqlite_db_is_valid "$db_path" 2>/dev/null; then
+    echo "[install][error] db-init ${module}: database is not valid SQLite before updates: $db_path" >&2
+    exit 1
+  fi
+
+  ensure_sqlite_schema_state_db
+  while IFS= read -r update_path; do
+    update_file="$(basename "$update_path")"
+    checksum="$(file_sha256 "$update_path")"
+    if sqlite_schema_update_is_applied "$module" "$update_file" "$checksum"; then
+      log "db-init ${module}: update already applied: ${update_file}"
+      continue
+    fi
+    log "db-init ${module}: applying update ${update_file}"
+    run_sqlite_schema_update_file "$module" "$db_path" "$update_path"
+    record_sqlite_schema_update_applied "$module" "$update_file" "$checksum"
+  done < <(find "$updates_path" -maxdepth 1 -type f \( -name '*.sql' -o -name '*.sh' \) | sort)
+}
+
+assert_sqlite_contract_schema() {
+  local contract="$1" module="$2" db_path="$3" clean_schema_rel="$4"
+  local clean_schema_path="$DB_INIT_DIR/$clean_schema_rel"
+
+  if [[ -z "$db_path" || "$db_path" == "null" ]]; then
+    return 0
+  fi
+  if [[ ! -f "$db_path" ]]; then
+    echo "[install][error] db-init ${module}: database missing before schema assertion: $db_path" >&2
+    exit 1
+  fi
+  if [[ ! -f "$clean_schema_path" ]]; then
+    echo "[install][error] db-init ${module}: clean schema missing before schema assertion: $clean_schema_rel" >&2
+    exit 1
+  fi
+
+  python3 - "$db_path" "$clean_schema_path" "$contract" "$module" <<'PY'
+import json
+import sqlite3
+import sys
+import tempfile
+
+db_path, clean_schema_path, contract_path, module_name = sys.argv[1:5]
+
+
+def fail(message: str) -> None:
+    print(f"[install][error] db-init {module_name}: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def quote_identifier(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def user_tables(conn: sqlite3.Connection) -> list[str]:
+    rows = conn.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type IN ('table', 'view')
+          AND name NOT LIKE 'sqlite_%'
+        ORDER BY name
+        """
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    rows = conn.execute(f"PRAGMA table_info({quote_identifier(table)})").fetchall()
+    return {str(row[1]) for row in rows}
+
+
+with tempfile.NamedTemporaryFile(prefix=f"{module_name}-clean-", suffix=".sqlite3") as tmp:
+    clean = sqlite3.connect(tmp.name)
+    actual = sqlite3.connect(db_path)
+    try:
+        clean.executescript(open(clean_schema_path, "r", encoding="utf-8").read())
+        clean_tables = user_tables(clean)
+        actual_tables = set(user_tables(actual))
+        missing_tables = [table for table in clean_tables if table not in actual_tables]
+        if missing_tables:
+            fail("required SQLite table missing: " + ", ".join(missing_tables[:20]))
+        for table in clean_tables:
+            clean_columns = table_columns(clean, table)
+            actual_columns = table_columns(actual, table)
+            missing_columns = sorted(clean_columns - actual_columns)
+            if missing_columns:
+                fail(f"required SQLite columns missing: {table}.{', '.join(missing_columns)}")
+
+        contract = json.load(open(contract_path, "r", encoding="utf-8"))
+        module = next((item for item in contract.get("nas_modules", []) if item.get("module") == module_name), None)
+        required = (((module or {}).get("sqlite_schema_assertions") or {}).get("required_columns") or {})
+        for table, columns in required.items():
+            actual_columns = table_columns(actual, str(table))
+            if not actual_columns:
+                fail(f"required SQLite table missing: {table}")
+            missing_columns = [str(column) for column in columns if str(column) not in actual_columns]
+            if missing_columns:
+                fail(f"required SQLite columns missing: {table}.{', '.join(missing_columns)}")
+    finally:
+        actual.close()
+        clean.close()
+PY
+}
+
 run_sqlite_clean_init_for_empty_db() {
   local module="$1" init_rel="$2" db_path="$3"
   local init_path="$DB_INIT_DIR/$init_rel"
   local backup_path table_count
+  DB_INIT_DID_CLEAN_INIT=0
 
   if [[ -z "$db_path" || "$db_path" == "null" ]]; then
     log "db-init ${module}: clean_db_path not declared; skip clean SQLite init"
@@ -2041,7 +2437,8 @@ run_sqlite_clean_init_for_empty_db() {
     if sqlite_db_is_valid "$db_path" 2>/dev/null; then
       table_count="$(sqlite_user_table_count "$db_path")"
       if [[ "$table_count" != "0" ]]; then
-        log "db-init ${module}: SQLite already has ${table_count} user table(s); skip clean init"
+        log "db-init ${module}: SQLite already has ${table_count} user table(s); applying idempotent baseline schema"
+        "$init_path" "$db_path"
         return 0
       fi
     else
@@ -2053,6 +2450,7 @@ run_sqlite_clean_init_for_empty_db() {
 
   log "db-init ${module}: initializing SQLite schema at ${db_path}"
   "$init_path" "$db_path"
+  DB_INIT_DID_CLEAN_INIT=1
 }
 
 run_sqlite_db_init_before_services() {
@@ -2062,14 +2460,20 @@ run_sqlite_db_init_before_services() {
     return 0
   fi
 
-  local module init_rel db_path
-  while IFS=$'\t' read -r module init_rel db_path; do
+  local module init_rel db_path updates_rel clean_schema_rel
+  while IFS=$'\t' read -r module init_rel db_path updates_rel clean_schema_rel; do
     run_sqlite_clean_init_for_empty_db "$module" "$init_rel" "$db_path"
+    if [[ "${DB_INIT_DID_CLEAN_INIT:-0}" == "1" ]]; then
+      mark_sqlite_module_updates_applied "$module" "$updates_rel"
+    else
+      run_sqlite_module_updates "$module" "$updates_rel" "$db_path"
+    fi
+    assert_sqlite_contract_schema "$contract" "$module" "$db_path" "$clean_schema_rel"
   done < <(
     jq -r '
       .nas_modules[]
       | select((.datastores // []) | index("sqlite"))
-      | [.module, .clean_init, (.clean_db_path // "")]
+      | [.module, .clean_init, (.clean_db_path // ""), (.updates_dir // ""), .clean_schema]
       | @tsv
     ' "$contract"
   )
@@ -2143,11 +2547,6 @@ install_systemd_services() {
   local infra_bin_root="$infra_root/bin"
   local infra_nats_image="${NAS_INFRA_NATS_IMAGE:-nas-infra-nats:local}"
   local infra_qdrant_image="${NAS_INFRA_QDRANT_IMAGE:-nas-infra-qdrant:local}"
-  local infra_base_image="${NAS_INFRA_BASE_IMAGE:-${MM_DOCKER_DEBIAN_IMAGE:-debian:bookworm-slim}}"
-  local infra_debian_mirror="${NAS_INFRA_DEBIAN_MIRROR:-${DEBIAN_APT_MIRROR:-}}"
-  local infra_debian_security_mirror="${NAS_INFRA_DEBIAN_SECURITY_MIRROR:-${DEBIAN_SECURITY_MIRROR:-}}"
-  infra_debian_mirror="${infra_debian_mirror/#https:\/\//http://}"
-  infra_debian_security_mirror="${infra_debian_security_mirror/#https:\/\//http://}"
   mkdir -p "$infra_root" "$infra_bin_root" "$infra_build_root/nats" "$infra_build_root/qdrant"
 
   if [[ -f "$BUNDLE_ROOT/scripts/disable-host-nats-qdrant-autostart.sh" ]]; then
@@ -2187,39 +2586,14 @@ install_systemd_services() {
   chmod 0755 "$infra_build_root/nats/nats-server" "$infra_build_root/qdrant/qdrant"
 
   cat > "$infra_build_root/nats/Dockerfile" <<'EOF'
-ARG BASE_IMAGE=debian:bookworm-slim
-FROM ${BASE_IMAGE}
+FROM scratch
 COPY nats-server /usr/local/bin/nats-server
-RUN chmod +x /usr/local/bin/nats-server && mkdir -p /data
 ENTRYPOINT ["/usr/local/bin/nats-server"]
 EOF
 
   cat > "$infra_build_root/qdrant/Dockerfile" <<'EOF'
-ARG BASE_IMAGE=debian:bookworm-slim
-FROM ${BASE_IMAGE}
-ARG DEBIAN_APT_MIRROR=
-ARG DEBIAN_SECURITY_MIRROR=
-RUN if [ -n "$DEBIAN_APT_MIRROR" ]; then \
-      if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
-        sed -i "s|http://deb.debian.org/debian|$DEBIAN_APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
-      fi; \
-      if [ -f /etc/apt/sources.list ]; then \
-        sed -i "s|http://deb.debian.org/debian|$DEBIAN_APT_MIRROR|g" /etc/apt/sources.list; \
-      fi; \
-    fi \
-    && if [ -n "$DEBIAN_SECURITY_MIRROR" ]; then \
-      if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
-        sed -i "s|http://security.debian.org/debian-security|$DEBIAN_SECURITY_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
-      fi; \
-      if [ -f /etc/apt/sources.list ]; then \
-        sed -i "s|http://security.debian.org/debian-security|$DEBIAN_SECURITY_MIRROR|g" /etc/apt/sources.list; \
-      fi; \
-    fi \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends bash ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
+FROM scratch
 COPY qdrant /usr/local/bin/qdrant
-RUN chmod +x /usr/local/bin/qdrant && mkdir -p /qdrant/storage
 ENTRYPOINT ["/usr/local/bin/qdrant"]
 EOF
 
@@ -2231,9 +2605,6 @@ infra_root="${infra_root}"
 infra_build_root="\${infra_root}/build"
 infra_nats_image="${infra_nats_image}"
 infra_qdrant_image="${infra_qdrant_image}"
-infra_base_image="${infra_base_image}"
-infra_debian_mirror="${infra_debian_mirror}"
-infra_debian_security_mirror="${infra_debian_security_mirror}"
 rebuild="\${NAS_INFRA_REBUILD_IMAGES:-0}"
 
 if ! command -v docker >/dev/null 2>&1; then
@@ -2254,13 +2625,9 @@ build_if_missing() {
 }
 
 failures=0
-build_if_missing "\$infra_nats_image" "\$infra_build_root/nats" \
-  --build-arg "BASE_IMAGE=\$infra_base_image" &
+build_if_missing "\$infra_nats_image" "\$infra_build_root/nats" &
 pid_nats=\$!
-build_if_missing "\$infra_qdrant_image" "\$infra_build_root/qdrant" \
-  --build-arg "BASE_IMAGE=\$infra_base_image" \
-  --build-arg "DEBIAN_APT_MIRROR=\$infra_debian_mirror" \
-  --build-arg "DEBIAN_SECURITY_MIRROR=\$infra_debian_security_mirror" &
+build_if_missing "\$infra_qdrant_image" "\$infra_build_root/qdrant" &
 pid_qdrant=\$!
 
 wait "\$pid_nats" || failures=\$((failures + 1))
@@ -2307,7 +2674,6 @@ services:
     volumes:
       - /var/lib/nas/qdrant:/qdrant/storage
       - /etc/nas:/etc/nas:ro
-      - /usr/local/sbin/nas-optimize-qdrant-indexes:/usr/local/sbin/nas-optimize-qdrant-indexes:ro
     networks:
       - nas-internal
 
@@ -2668,9 +3034,9 @@ start_services() {
   fi
   systemctl restart avahi-daemon || true
   systemctl restart nas-mdns-agent.service || systemctl start nas-mdns-agent.service || true
+  systemctl start nas-file-gateway.service nas-playback-control.service || true
   systemctl start nas-infra-nats.service nas-infra-qdrant.service || true
   systemctl start nas-agent-tools-system.service || true
-  systemctl start nas-file-gateway.service nas-playback-control.service || true
   if install_uses_ai_docker_runtime; then
     systemctl restart nas-ai-runtime.service || systemctl start nas-ai-runtime.service || true
   fi
@@ -2712,21 +3078,7 @@ optimize_qdrant_after_install() {
     return 0
   fi
   log "optimizing Qdrant collections after install"
-  if command -v docker >/dev/null 2>&1 \
-    && docker inspect -f '{{.State.Running}}' nas-qdrant 2>/dev/null | grep -qx true; then
-    docker exec \
-      -e QDRANT_URL=http://127.0.0.1:6333 \
-      -e QDRANT_INDEX_WAIT_SECONDS="${QDRANT_INDEX_WAIT_SECONDS:-120}" \
-      -e QDRANT_COLLECTION_WAIT_SECONDS="${QDRANT_COLLECTION_WAIT_SECONDS:-180}" \
-      -e QDRANT_COLLECTION_PREFIX="${QDRANT_COLLECTION_PREFIX:-mmidx}" \
-      -e QDRANT_ENABLE_SQ8="${QDRANT_ENABLE_SQ8:-1}" \
-      -e QDRANT_SQ8_QUANTILE="${QDRANT_SQ8_QUANTILE:-0.99}" \
-      -e QDRANT_SQ8_ALWAYS_RAM="${QDRANT_SQ8_ALWAYS_RAM:-true}" \
-      nas-qdrant /usr/local/sbin/nas-optimize-qdrant-indexes \
-      || warn "Qdrant optimization failed inside Docker (non-fatal)"
-    return 0
-  fi
-
+  QDRANT_URL="${QDRANT_URL:-$(qdrant_install_url)}" \
   QDRANT_INDEX_WAIT_SECONDS="${QDRANT_INDEX_WAIT_SECONDS:-120}" \
   QDRANT_COLLECTION_WAIT_SECONDS="${QDRANT_COLLECTION_WAIT_SECONDS:-180}" \
     /usr/local/sbin/nas-optimize-qdrant-indexes || warn "Qdrant optimization failed (non-fatal)"
@@ -2808,11 +3160,15 @@ run_qdrant_db_init_after_start() {
 
   log "initializing missing Qdrant collections"
   local mm_config="$MM_DOCKER_APP_ROOT/nas-mm-modules/mm-index-module/configs/config.json"
+  local mm_config_center="$MM_DOCKER_APP_ROOT/nas-mm-gateway/configs/index.module-configs.full.json"
+  local mm_config_resolver="$BUNDLE_ROOT/scripts/resolve-mm-module-config.py"
   if [[ -x "$DB_INIT_DIR/mm-index/init-qdrant.sh" ]]; then
     if [[ -f "$mm_config" ]]; then
       QDRANT_URL="$qdrant_url" \
         QDRANT_COLLECTION_PREFIX="$prefix" \
         MM_INDEX_CONFIG_FILE="$mm_config" \
+        MM_MODULE_CONFIG_CENTER_FILE="$mm_config_center" \
+        MM_MODULE_CONFIG_RESOLVER="$mm_config_resolver" \
         "$DB_INIT_DIR/mm-index/init-qdrant.sh"
     else
       warn "mm-index config missing at ${mm_config}; skip mm-index Qdrant init"

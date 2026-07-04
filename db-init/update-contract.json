@@ -21,15 +21,103 @@
       "module": "nexusgen-server",
       "datastores": ["sqlite"],
       "schema_state_key": "nexusgen_server.sqlite",
+      "schema_source_dir": "nexusgen1-rescue-clean/server/db-init",
       "clean_db_path": "/var/lib/nas/db/nas.db",
       "clean_init": "nexusgen-server/init.sh",
       "clean_schema": "nexusgen-server/schema.sql",
-      "updates_dir": "nexusgen-server/updates"
+      "updates_dir": "nexusgen-server/updates",
+      "runtime_schema_sources": ["nexusgen1-rescue-clean/server/src"],
+      "runtime_schema_mode": 2,
+      "sqlite_schema_assertions": {
+        "required_columns": {
+          "chat_sessions": [
+            "id",
+            "user_id",
+            "title",
+            "messages",
+            "mode",
+            "canonical_messages_json",
+            "recent_entity_refs_json",
+            "canonical_summary_json",
+            "canonical_summary_updated_at",
+            "pending_action_json",
+            "working_set_json",
+            "created_at",
+            "updated_at"
+          ],
+          "agent_runs": [
+            "id",
+            "session_id",
+            "parent_run_id",
+            "parent_step_id",
+            "run_kind",
+            "user_id",
+            "status",
+            "goal",
+            "provider",
+            "model",
+            "user_role",
+            "capabilities_json",
+            "scopes_json",
+            "max_steps",
+            "max_tool_calls",
+            "current_step_index",
+            "confirmation_payload",
+            "error_message",
+            "started_at",
+            "finished_at",
+            "created_at",
+            "updated_at"
+          ],
+          "store_installed": [
+            "id",
+            "app_id",
+            "type",
+            "status",
+            "config",
+            "container_id",
+            "installed_at",
+            "updated_at",
+            "user_id",
+            "access_status",
+            "access_error",
+            "lifecycle_policy"
+          ],
+          "upload_jobs": [
+            "id",
+            "user_id",
+            "name",
+            "kind",
+            "status",
+            "logical_path",
+            "target_dir",
+            "bytes_total",
+            "bytes_done",
+            "progress_percent",
+            "source_surface",
+            "owner_device_id",
+            "owner_client_instance_id",
+            "created_at",
+            "updated_at",
+            "completed_at",
+            "error_code",
+            "error_message"
+          ],
+          "upload_job_dismissals": [
+            "id",
+            "job_id",
+            "user_id",
+            "client_instance_id",
+            "created_at"
+          ]
+        }
+      }
     },
     {
       "module": "download-manager",
       "datastores": ["sqlite"],
       "schema_state_key": "download_manager.sqlite",
+      "schema_source_dir": "nas_all_in_one/pkg/downloadmanager/db-init",
       "clean_db_path": "/var/lib/nas/download-manager/state.db",
       "clean_init": "download-manager/init.sh",
       "clean_schema": "download-manager/schema.sql",
@@ -39,30 +127,141 @@
       "module": "file-index",
       "datastores": ["sqlite"],
       "schema_state_key": "file_index.sqlite",
+      "schema_source_dir": "nas_all_in_one/pkg/fileindex/db-init",
+      "clean_db_path": "/var/lib/nas/db/metadata.db",
       "clean_init": "file-index/init.sh",
       "clean_schema": "file-index/schema.sql",
-      "updates_dir": "file-index/updates"
+      "updates_dir": "file-index/updates",
+      "runtime_schema_sources": ["nas_all_in_one/pkg/fileindex"],
+      "runtime_schema_mode": 2
     },
     {
       "module": "acl",
       "datastores": ["sqlite"],
       "schema_state_key": "acl.sqlite",
+      "schema_source_dir": "nas_all_in_one/pkg/acl/db-init",
+      "clean_db_path": "/var/lib/nas/db/metadata.db",
       "clean_init": "acl/init.sh",
       "clean_schema": "acl/schema.sql",
-      "updates_dir": "acl/updates"
+      "updates_dir": "acl/updates",
+      "runtime_schema_sources": ["nas_all_in_one/pkg/acl"],
+      "runtime_schema_mode": 2
     },
     {
       "module": "mm-gateway-index-state",
       "datastores": ["sqlite"],
       "schema_state_key": "mm_gateway_index_state.sqlite",
+      "schema_source_dir": "server-data-service/nas-mm-gateway/internal/indexstate/db-init",
+      "clean_db_path": "/var/lib/nas/mm-gateway/index_state.sqlite",
       "clean_init": "mm-gateway-index-state/init.sh",
       "clean_schema": "mm-gateway-index-state/schema.sql",
-      "updates_dir": "mm-gateway-index-state/updates"
+      "updates_dir": "mm-gateway-index-state/updates",
+      "runtime_schema_sources": ["server-data-service/nas-mm-gateway/internal/indexstate"],
+      "runtime_schema_mode": 2,
+      "sqlite_schema_assertions": {
+        "required_columns": {
+          "file_states": [
+            "file_id",
+            "path",
+            "ext",
+            "mime",
+            "last_event_at_unix",
+            "updated_at_unix",
+            "state_json"
+          ]
+        }
+      }
+    },
+    {
+      "module": "mm-gateway-file-catalog",
+      "datastores": ["sqlite"],
+      "schema_state_key": "mm_gateway_file_catalog.sqlite",
+      "schema_source_dir": "server-data-service/nas-mm-gateway/internal/filecatalog/db-init",
+      "clean_db_path": "/var/lib/nas/mm-gateway/file_catalog.sqlite",
+      "clean_init": "mm-gateway-file-catalog/init.sh",
+      "clean_schema": "mm-gateway-file-catalog/schema.sql",
+      "updates_dir": "mm-gateway-file-catalog/updates",
+      "runtime_schema_sources": ["server-data-service/nas-mm-gateway/internal/filecatalog"],
+      "runtime_schema_mode": 2,
+      "sqlite_schema_assertions": {
+        "required_columns": {
+          "file_catalog": [
+            "file_id",
+            "owner_user_id",
+            "storage_bucket",
+            "logical_path",
+            "parent_path",
+            "storage_path",
+            "name",
+            "ext",
+            "mime",
+            "size_bytes",
+            "mtime_unix",
+            "is_directory",
+            "deleted",
+            "acl_epoch",
+            "event_generation",
+            "updated_at_unix"
+          ],
+          "index_repair_queue": [
+            "kind",
+            "module_id",
+            "action",
+            "file_id",
+            "raw_path",
+            "current_path",
+            "owner_user_id",
+            "storage_bucket",
+            "event_generation",
+            "reason",
+            "attempts",
+            "last_error",
+            "created_at_unix",
+            "updated_at_unix"
+          ]
+        }
+      }
+    },
+    {
+      "module": "mm-gateway-dead-letters",
+      "datastores": ["sqlite"],
+      "schema_state_key": "mm_gateway_dead_letters.sqlite",
+      "schema_source_dir": "server-data-service/nas-mm-gateway/internal/scheduler/db-init",
+      "clean_db_path": "/var/lib/nas/mm-gateway/dead-letter-tasks.sqlite",
+      "clean_init": "mm-gateway-dead-letters/init.sh",
+      "clean_schema": "mm-gateway-dead-letters/schema.sql",
+      "updates_dir": "mm-gateway-dead-letters/updates",
+      "runtime_schema_sources": ["server-data-service/nas-mm-gateway/internal/scheduler"],
+      "runtime_schema_mode": 2,
+      "sqlite_schema_assertions": {
+        "required_columns": {
+          "dead_letter_tasks": [
+            "id",
+            "run_id",
+            "pipeline_id",
+            "node_id",
+            "module_id",
+            "action",
+            "final_status",
+            "reason",
+            "attempts",
+            "max_attempts",
+            "first_seen_at_unix",
+            "last_attempt_at_unix",
+            "run_input_snapshot_json",
+            "input_snapshot_json",
+            "last_error",
+            "created_at_unix",
+            "updated_at_unix"
+          ]
+        }
+      }
     },
     {
       "module": "mm-index",
       "datastores": ["sqlite", "qdrant"],
       "schema_state_key": "mm_index",
+      "schema_source_dir": "server-data-service/nas-mm-modules/mm-index-module/db-init",
       "clean_db_path": "/var/lib/nas/mm-index/mm-index.db",
       "clean_init": "mm-index/init.sh",
       "clean_schema": "mm-index/schema.sql",
@@ -75,38 +274,72 @@
       "module": "text-index",
       "datastores": ["sqlite", "qdrant"],
       "schema_state_key": "text_index",
+      "schema_source_dir": "server-data-service/nas-mm-modules/text-index-module/db-init",
       "clean_db_path": "/var/lib/nas/text-index/text-index.db",
       "clean_init": "text-index/init.sh",
       "clean_schema": "text-index/schema.sql",
       "qdrant_init": "text-index/init-qdrant.sh",
       "updates_dir": "text-index/updates",
       "qdrant_updates_dir": "text-index/qdrant-updates",
-      "qdrant_collections": ["mmidx_text_summary", "mmidx_text_chunk"]
+      "qdrant_collections": ["mmidx_text_summary", "mmidx_text_chunk"],
+      "runtime_schema_sources": ["server-data-service/nas-mm-modules/text-index-module"],
+      "runtime_schema_mode": 2
     },
     {
       "module": "memory-index",
       "datastores": ["sqlite", "sqlite-vector"],
       "schema_state_key": "memory_index.sqlite",
+      "schema_source_dir": "server-data-service/nas-mm-modules/memory-index-module/db-init",
       "clean_db_path": "/var/lib/nas/memory-index/memory-index.db",
       "clean_init": "memory-index/init.sh",
       "clean_schema": "memory-index/schema.sql",
-      "updates_dir": "memory-index/updates"
+      "updates_dir": "memory-index/updates",
+      "runtime_schema_sources": ["server-data-service/nas-mm-modules/memory-index-module"],
+      "runtime_schema_mode": 2,
+      "sqlite_schema_assertions": {
+        "required_columns": {
+          "tool_catalog_records": [
+            "tool_name",
+            "provider_id",
+            "domain",
+            "text",
+            "metadata_json",
+            "status",
+            "updated_at"
+          ],
+          "tool_catalog_vectors": [
+            "tool_name",
+            "embedding_model",
+            "dim",
+            "vector_json",
+            "updated_at"
+          ]
+        }
+      }
     },
     {
       "module": "face-pipeline",
       "datastores": ["sqlite"],
       "schema_state_key": "face_pipeline.sqlite",
+      "schema_source_dir": "server-data-service/nas-mm-modules/face-pipeline-module/db-init",
+      "clean_db_path": "/var/lib/nas/face-pipeline/profiles.json",
       "clean_init": "face-pipeline/init.sh",
       "clean_schema": "face-pipeline/schema.sql",
-      "updates_dir": "face-pipeline/updates"
+      "updates_dir": "face-pipeline/updates",
+      "runtime_schema_sources": ["server-data-service/nas-mm-modules/face-pipeline-module"],
+      "runtime_schema_mode": 2
     },
     {
       "module": "animal-pipeline",
       "datastores": ["sqlite"],
       "schema_state_key": "animal_pipeline.sqlite",
+      "schema_source_dir": "server-data-service/nas-mm-modules/animal-pipeline-module/db-init",
+      "clean_db_path": "/var/lib/nas/animal-pipeline/profiles.json",
       "clean_init": "animal-pipeline/init.sh",
       "clean_schema": "animal-pipeline/schema.sql",
-      "updates_dir": "animal-pipeline/updates"
+      "updates_dir": "animal-pipeline/updates",
+      "runtime_schema_sources": ["server-data-service/nas-mm-modules/animal-pipeline-module"],
+      "runtime_schema_mode": 2
     }
   ],
   "cloud_modules": [

@@ -135,6 +135,8 @@ load_offline_images_best_effort() {
 strip_common_registry_alias() {
   local image="$1"
   case "$image" in
+    docker1.nexusgen.one/dockerhub/library/*) printf '%s\n' "${image#docker1.nexusgen.one/dockerhub/library/}" ;;
+    docker.nexusgen.one/dockerhub/library/*) printf '%s\n' "${image#docker.nexusgen.one/dockerhub/library/}" ;;
     docker.m.daocloud.io/library/*) printf '%s\n' "${image#docker.m.daocloud.io/library/}" ;;
     dockerproxy.com/library/*) printf '%s\n' "${image#dockerproxy.com/library/}" ;;
     mirror.baidubce.com/library/*) printf '%s\n' "${image#mirror.baidubce.com/library/}" ;;
@@ -142,9 +144,32 @@ strip_common_registry_alias() {
   esac
 }
 
+dockerhub_fallback_image() {
+  local image="$1"
+  local fallback_prefix="${NAS_DOCKERHUB_FALLBACK_IMAGE_PREFIX:-}"
+  local ref repo tag
+  [[ -n "$fallback_prefix" ]] || return 1
+  case "$image" in
+    *://*|/*|*/*/*/*) return 1 ;;
+  esac
+  ref="$image"
+  tag="latest"
+  if [[ "${ref##*/}" == *:* ]]; then
+    tag="${ref##*:}"
+    repo="${ref%:*}"
+  else
+    repo="$ref"
+  fi
+  case "$repo" in
+    */*) printf '%s/%s:%s\n' "$fallback_prefix" "$repo" "$tag" ;;
+    *) printf '%s/library/%s:%s\n' "$fallback_prefix" "$repo" "$tag" ;;
+  esac
+}
+
 ensure_base_image_tag() {
   local image="$1"
   local alias_image=""
+  local fallback_image=""
   if docker image inspect "$image" >/dev/null 2>&1; then
     return 0
   fi
@@ -156,8 +181,19 @@ ensure_base_image_tag() {
   fi
   if [[ "$MM_DOCKER_PULL_BASE_IMAGES_VALUE" == "1" ]]; then
     echo "[install-mm-docker] pulling base image once: $image"
-    docker pull "$image"
-    return 0
+    if docker pull "$image"; then
+      return 0
+    fi
+    fallback_image="$(dockerhub_fallback_image "$image" || true)"
+    if [[ -n "$fallback_image" ]]; then
+      echo "[install-mm-docker][warn] primary pull failed for $image; try fallback: $fallback_image" >&2
+      if docker pull "$fallback_image"; then
+        docker tag "$fallback_image" "$image"
+        return 0
+      fi
+    fi
+    echo "[install-mm-docker][error] failed to pull required Docker base image: $image" >&2
+    return 1
   fi
   echo "[install-mm-docker][error] required Docker base image is missing locally: $image" >&2
   echo "[install-mm-docker][error] load a bundle image tar first or rerun with MM_DOCKER_PULL_BASE_IMAGES=1 after Docker registry mirrors are configured" >&2
@@ -1549,6 +1585,19 @@ systemctl disable --now \
   nas-mm-memory-index.service >/dev/null 2>&1 || true
 systemctl unmask nas-mm-docker.service >/dev/null 2>&1 || true
 systemctl enable nas-mm-docker.service
+MM_DOCKER_SERVICE_START_MODE="${MM_DOCKER_SERVICE_START_MODE:-now}"
+case "$MM_DOCKER_SERVICE_START_MODE" in
+  now|defer) ;;
+  *)
+    echo "[install-mm-docker][error] invalid MM_DOCKER_SERVICE_START_MODE=${MM_DOCKER_SERVICE_START_MODE} (expected: now|defer)" >&2
+    exit 2
+    ;;
+esac
+if [[ "$MM_DOCKER_SERVICE_START_MODE" == "defer" ]]; then
+  echo "[install-mm-docker] nas-mm-docker.service installed and enabled; service start deferred"
+  echo "[install-mm-docker] nas-mm-docker.service installed"
+  exit 0
+fi
 # Bundle install runs this before install_systemd_services may have run; nas-root/socket may not exist yet.
 # Restart only when image or runtime config fingerprints changed; otherwise keep hot containers running.
 if systemctl is-active --quiet nas-root.service 2>/dev/null; then

@@ -487,24 +487,27 @@ with open(config_path, "r", encoding="utf-8") as fh:
 
 conn = sqlite3.connect(db_path)
 try:
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS store_installed (
-          id TEXT PRIMARY KEY,
-          app_id TEXT NOT NULL,
-          type INTEGER NOT NULL,
-          status INTEGER DEFAULT 0,
-          config TEXT DEFAULT '{}',
-          container_id TEXT,
-          installed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          user_id TEXT,
-          access_status INTEGER DEFAULT 0,
-          access_error TEXT,
-          lifecycle_policy INTEGER NOT NULL DEFAULT 1
+    columns = {
+        row[1]
+        for row in conn.execute("PRAGMA table_info(store_installed)").fetchall()
+    }
+    required_columns = {
+        "id",
+        "app_id",
+        "type",
+        "status",
+        "config",
+        "container_id",
+        "user_id",
+        "lifecycle_policy",
+        "updated_at",
+    }
+    missing_columns = sorted(required_columns - columns)
+    if missing_columns:
+        raise RuntimeError(
+            "store_installed schema is not initialized; missing columns: "
+            + ", ".join(missing_columns)
         )
-        """
-    )
     conn.execute(
         """
         INSERT INTO store_installed (

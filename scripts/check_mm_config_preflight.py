@@ -34,6 +34,7 @@ def main() -> int:
     root_defaults = root / "nas_all_in_one/pkg/config/defaults.go"
     socket_defaults = root / "nas_all_in_one/pkg/config/mm_nas_socket_defaults.go"
     mm_installer = root / "build_package/mm_docker/install-mm-docker.sh"
+    root_installer = root / "build_package/install.sh"
 
     try:
         pd = load_json(project_default)
@@ -176,6 +177,24 @@ def main() -> int:
     except Exception as exc:
         errors.append(f"failed to read MM installer {mm_installer}: {exc}")
         installer_text = ""
+    try:
+        root_installer_text = root_installer.read_text(encoding="utf-8")
+    except Exception as exc:
+        errors.append(f"failed to read root installer {root_installer}: {exc}")
+        root_installer_text = ""
+    mm_qdrant_init = module_root / "mm-index-module/db-init/init-qdrant.sh"
+    try:
+        mm_qdrant_init_text = mm_qdrant_init.read_text(encoding="utf-8")
+    except Exception as exc:
+        errors.append(f"failed to read MM index Qdrant init {mm_qdrant_init}: {exc}")
+        mm_qdrant_init_text = ""
+
+    if root_installer_text and "MM_MODULE_CONFIG_CENTER_FILE=" not in root_installer_text:
+        errors.append(f"{root_installer}: mm-index Qdrant init must receive MM_MODULE_CONFIG_CENTER_FILE")
+    if root_installer_text and "MM_MODULE_CONFIG_RESOLVER=" not in root_installer_text:
+        errors.append(f"{root_installer}: mm-index Qdrant init must receive MM_MODULE_CONFIG_RESOLVER")
+    if mm_qdrant_init_text and "resolve-mm-module-config.py" not in mm_qdrant_init_text:
+        errors.append(f"{mm_qdrant_init}: must use the shared MM module config resolver")
 
     for mod_name, expected_module_key in module_config_keys.items():
         mod_dir = module_root / mod_name
