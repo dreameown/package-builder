@@ -230,6 +230,27 @@ def validate_sqlite_partial_upgrade(
             clean.close()
 
 
+def validate_sqlite_clean_init_idempotent(module_name: str, clean_init_path: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix=f"{module_name}-clean-idempotent-") as tmp_dir:
+        db_path = Path(tmp_dir) / "clean.sqlite3"
+        run_sqlite_contract_file(module_name, db_path, clean_init_path)
+        run_sqlite_contract_file(module_name, db_path, clean_init_path)
+
+
+def validate_sqlite_updates_idempotent(module_name: str, clean_init_path: Path, updates_path: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix=f"{module_name}-updates-idempotent-") as tmp_dir:
+        db_path = Path(tmp_dir) / "clean.sqlite3"
+        run_sqlite_contract_file(module_name, db_path, clean_init_path)
+        update_files = [
+            path
+            for path in sorted(updates_path.iterdir())
+            if path.is_file() and path.suffix in {".sql", ".sh"}
+        ]
+        for _ in range(2):
+            for update_path in update_files:
+                run_sqlite_contract_file(module_name, db_path, update_path)
+
+
 def validate_module_db_path_contract(module_name: str, module: dict) -> None:
     db_path = str(module.get("clean_db_path", "")).strip()
     if "sqlite" in module.get("datastores", []) and not db_path:
@@ -416,6 +437,8 @@ def main() -> None:
         if "sqlite" in module.get("datastores", []):
             validate_module_db_path_contract(name, module)
             validate_sqlite_schema(clean_schema_path, name, module.get("sqlite_schema_assertions"))
+            validate_sqlite_clean_init_idempotent(name, clean_init_path)
+            validate_sqlite_updates_idempotent(name, clean_init_path, updates_path)
             validate_sqlite_partial_upgrade(name, clean_init_path, clean_schema_path, updates_path)
             runtime_schema_mode = module.get("runtime_schema_mode", RUNTIME_SCHEMA_MODE_MIRROR_DDL)
             if (
