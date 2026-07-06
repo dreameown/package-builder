@@ -23,6 +23,7 @@ MM_DOCKER_APP_ROOT="$APP_ROOT/nas-mm-docker"
 AGENT_TOOLS_APP_ROOT="$APP_ROOT/agent-tools-system"
 FILE_GATEWAY_APP_ROOT="$APP_ROOT/file-gateway"
 PLAYBACK_APP_ROOT="$APP_ROOT/playback-control"
+MEDIA_METADATA_APP_ROOT="$APP_ROOT/media-metadata"
 WEB_STATIC_ROOT="${WEB_STATIC_ROOT:-$INSTALL_ROOT/web}"
 REMOTE_DISTRIBUTED_APP_INSTALLERS=(
   "sensenova-u1-runtime"
@@ -1659,6 +1660,9 @@ validate_bundle_layout() {
   must_exist "$APPS_DIR/playback-control/bin"
   must_exist "$APPS_DIR/playback-control/config/config.json"
   must_exist "$APPS_DIR/playback-control/deploy/systemd/nas-playback-control.service"
+  must_exist "$APPS_DIR/media-metadata/bin"
+  must_exist "$APPS_DIR/media-metadata/config/config.json"
+  must_exist "$APPS_DIR/media-metadata/deploy/systemd/nas-media-metadata.service"
 
   must_exist "$BIN_DIR/nas-root-linux-$arch"
   must_exist "$BIN_DIR/nas-user-linux-$arch"
@@ -2541,6 +2545,37 @@ deploy_playback_control_module() {
   systemctl enable nas-playback-control.service || true
 }
 
+deploy_media_metadata_module() {
+  local src="$APPS_DIR/media-metadata"
+  if [[ ! -d "$src" ]]; then
+    warn "media-metadata bundle dir not found, skip deploy"
+    return 0
+  fi
+  log "deploying media-metadata module"
+  rm -rf "$MEDIA_METADATA_APP_ROOT"
+  mkdir -p "$MEDIA_METADATA_APP_ROOT"
+  cp -R "$src/." "$MEDIA_METADATA_APP_ROOT/"
+
+  local arch
+  arch="$(arch_to_go "$(uname -m)")"
+  local bin_src="$MEDIA_METADATA_APP_ROOT/bin/media-metadata-linux-$arch"
+  if [[ ! -x "$bin_src" ]]; then
+    echo "media-metadata binary for linux-$arch not found: $bin_src" >&2
+    exit 1
+  fi
+  ln -sf "$(basename "$bin_src")" "$MEDIA_METADATA_APP_ROOT/bin/media-metadata"
+  chmod +x "$MEDIA_METADATA_APP_ROOT/bin/media-metadata" || true
+
+  local mm_conf_dir="${NAS_CONFIG_DIR:-/etc/nas}/media-metadata"
+  mkdir -p "$mm_conf_dir"
+  cp -f "$MEDIA_METADATA_APP_ROOT/config/config.json" "$mm_conf_dir/config.json"
+  chmod 0644 "$mm_conf_dir/config.json" 2>/dev/null || true
+
+  cp -f "$MEDIA_METADATA_APP_ROOT/deploy/systemd/nas-media-metadata.service" /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable nas-media-metadata.service || true
+}
+
 install_systemd_services() {
   local infra_root="$APP_ROOT/nas-infra"
   local infra_build_root="$infra_root/build"
@@ -2898,8 +2933,8 @@ EOF
   cat > /etc/systemd/system/nas-stack.target <<'EOF'
 [Unit]
 Description=NAS Full Application Stack
-Wants=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
-After=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service
+Wants=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service nas-media-metadata.service
+After=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service nas-media-metadata.service
 AllowIsolate=yes
 
 [Install]
@@ -2949,6 +2984,7 @@ EOF
   [[ -f /etc/systemd/system/nas-mm-docker.service ]] && systemctl enable nas-mm-docker.service || true
   [[ -f /etc/systemd/system/nas-file-gateway.service ]] && systemctl enable nas-file-gateway.service || true
   [[ -f /etc/systemd/system/nas-playback-control.service ]] && systemctl enable nas-playback-control.service || true
+  [[ -f /etc/systemd/system/nas-media-metadata.service ]] && systemctl enable nas-media-metadata.service || true
   [[ -f /etc/systemd/system/nas-index-maintenance.timer ]] && systemctl enable nas-index-maintenance.timer || true
   [[ -f /etc/systemd/system/nas-system-snapshot.timer ]] && systemctl enable nas-system-snapshot.timer || true
   [[ -f /etc/systemd/system/nas-storage-maintenance.timer ]] && systemctl enable nas-storage-maintenance.timer || true
@@ -2989,7 +3025,7 @@ install_safe_shutdown_guard() {
 Description=NAS Safe Shutdown Guard
 Documentation=man:systemd.special(7)
 DefaultDependencies=no
-After=nas-file-gateway.service nas-playback-control.service nas-user.service nas-mm-docker.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service nas-infra-qdrant.service nas-infra-nats.service nas-root.service docker.service
+After=nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-user.service nas-mm-docker.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service nas-infra-qdrant.service nas-infra-nats.service nas-root.service docker.service
 Before=shutdown.target reboot.target halt.target kexec.target
 Conflicts=shutdown.target reboot.target halt.target kexec.target
 
@@ -3034,7 +3070,7 @@ start_services() {
   fi
   systemctl restart avahi-daemon || true
   systemctl restart nas-mdns-agent.service || systemctl start nas-mdns-agent.service || true
-  systemctl start nas-file-gateway.service nas-playback-control.service || true
+  systemctl start nas-file-gateway.service nas-playback-control.service nas-media-metadata.service || true
   systemctl start nas-infra-nats.service nas-infra-qdrant.service || true
   systemctl start nas-agent-tools-system.service || true
   if install_uses_ai_docker_runtime; then
@@ -3078,7 +3114,7 @@ optimize_qdrant_after_install() {
     return 0
   fi
   log "optimizing Qdrant collections after install"
-  QDRANT_URL="${QDRANT_URL:-$(qdrant_install_url)}" \
+  QDRANT_URL="$(qdrant_install_url)" \
   QDRANT_INDEX_WAIT_SECONDS="${QDRANT_INDEX_WAIT_SECONDS:-120}" \
   QDRANT_COLLECTION_WAIT_SECONDS="${QDRANT_COLLECTION_WAIT_SECONDS:-180}" \
     /usr/local/sbin/nas-optimize-qdrant-indexes || warn "Qdrant optimization failed (non-fatal)"
@@ -3343,6 +3379,7 @@ main() {
   repair_memory_index_schema_after_mm_deploy
   deploy_file_gateway_module
   deploy_playback_control_module
+  deploy_media_metadata_module
   restart_core_services_strict
   restart_default_storaged_pool_units
   start_services

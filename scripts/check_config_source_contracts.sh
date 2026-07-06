@@ -119,6 +119,14 @@ if scan_regex 'nats://127\.0\.0\.1:4222|http://127\.0\.0\.1:6333|^\s*NATS_URL=' 
   fail "AI runtime must read NATS/Qdrant from /etc/nas/nas.env or nas-config, not localhost fallbacks"
 fi
 
+if scan_regex '^\s*QDRANT_URL=' \
+  "$ROOT_DIR/build_package/urls.env" \
+  "$ROOT_DIR/build_package/urls.example.env" \
+  "$ROOT_DIR/build_package/urls.pinned.env" \
+  "$ROOT_DIR/build_package/prepare_bundle.sh"; then
+  fail "build-package Qdrant archive source must use QDRANT_ARCHIVE_URL; QDRANT_URL is reserved for the running Qdrant HTTP endpoint"
+fi
+
 if scan_regex '/run/nas/' \
   "$ROOT_DIR/server-data-service/nas-mm-gateway/configs/index.module-configs.full.json"; then
   fail "MM module socket contracts must be relative to NAS_RUN_DIR in index.module-configs.full.json"

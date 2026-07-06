@@ -130,6 +130,11 @@ if [[ -f "$ENV_FILE" ]]; then
   # shellcheck source=/dev/null
   source "$ENV_FILE"
 fi
+if [[ -n "${QDRANT_URL:-}" ]]; then
+  echo "[prepare] QDRANT_URL is reserved for the running Qdrant HTTP endpoint." >&2
+  echo "[prepare] Use QDRANT_ARCHIVE_URL for the third-party Qdrant release archive." >&2
+  exit 1
+fi
 apply_source_profile_defaults
 
 TARGET_OS="${TARGET_OS:-linux}"
@@ -565,9 +570,13 @@ copy_local_or_download() {
     return 0
   fi
   if [[ -z "$url" ]]; then
+    local url_var="${name^^}_URL"
+    if [[ "$name" == "qdrant" ]]; then
+      url_var="QDRANT_ARCHIVE_URL"
+    fi
     echo "[prepare] required archive missing and URL is empty: $name" >&2
     echo "[prepare] expected local cache: $local_src" >&2
-    echo "[prepare] fix: set ${name^^}_URL in urls.env or run build_package/stage_third_party.sh first" >&2
+    echo "[prepare] fix: set ${url_var} in urls.env or run build_package/stage_third_party.sh first" >&2
     exit 1
   fi
   download_with_optional_sha "$name" "$url" "$local_src" "$expected_sha"
@@ -1049,6 +1058,23 @@ write_bootstrap_config "nas_playback_control" "$BUNDLE_DIR/apps/playback-control
 require_copy "$ROOT_DIR/server-data-service/playback-control-module/configs/config.example.json" "$BUNDLE_DIR/apps/playback-control/config/"
 require_copy "$ROOT_DIR/server-data-service/playback-control-module/deploy/systemd/nas-playback-control.service" "$BUNDLE_DIR/apps/playback-control/deploy/systemd/"
 
+log "build media-metadata-module (system service, no docker)"
+mkdir -p "$BUNDLE_DIR/apps/media-metadata/bin" \
+         "$BUNDLE_DIR/apps/media-metadata/config" \
+         "$BUNDLE_DIR/apps/media-metadata/deploy/systemd"
+(
+  cd "$ROOT_DIR/server-data-service/nas-data-modules/media-metadata-module"
+  for arch in $TARGET_ARCHS; do
+    log "build media-metadata-module for $TARGET_OS/$arch"
+    GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
+      go build -trimpath -ldflags="-s -w" \
+      -o "$BUNDLE_DIR/apps/media-metadata/bin/media-metadata-$TARGET_OS-$arch" ./cmd/media-metadata
+  done
+)
+write_bootstrap_config "nas_media_metadata" "$BUNDLE_DIR/apps/media-metadata/config/config.json"
+require_copy "$ROOT_DIR/server-data-service/nas-data-modules/media-metadata-module/configs/config.example.json" "$BUNDLE_DIR/apps/media-metadata/config/"
+require_copy "$ROOT_DIR/server-data-service/nas-data-modules/media-metadata-module/deploy/systemd/nas-media-metadata.service" "$BUNDLE_DIR/apps/media-metadata/deploy/systemd/"
+
 if [[ -n "${IROH_BIN_PATH:-}" && -x "${IROH_BIN_PATH:-}" ]]; then
   log "copy iroh binary from $IROH_BIN_PATH"
   cp "$IROH_BIN_PATH" "$BUNDLE_DIR/bin/iroh"
@@ -1059,13 +1085,13 @@ fi
 arch_primary="$(echo "$TARGET_ARCHS" | awk '{print $1}')"
 if [[ "${USE_GITHUB_LATEST:-}" == "1" ]]; then
   SEAWEEDFS_URL="${SEAWEEDFS_URL:-$(github_latest_asset_url "seaweedfs/seaweedfs" "linux_${arch_primary}\\.tar\\.gz$" || true)}"
-  QDRANT_URL="${QDRANT_URL:-$(github_latest_asset_url "qdrant/qdrant" "x86_64-unknown-linux-gnu\\.tar\\.gz$" || true)}"
+  QDRANT_ARCHIVE_URL="${QDRANT_ARCHIVE_URL:-$(github_latest_asset_url "qdrant/qdrant" "x86_64-unknown-linux-gnu\\.tar\\.gz$" || true)}"
   NATS_URL="${NATS_URL:-$(github_latest_asset_url "nats-io/nats-server" "linux-${arch_primary}\\.tar\\.gz$" || true)}"
   FRPC_URL="${FRPC_URL:-$(github_latest_asset_url "fatedier/frp" "linux_${arch_primary}\\.tar\\.gz$" || true)}"
 fi
 
 copy_local_or_download "seaweedfs" "$SEAWEEDFS_URL" "$BUNDLE_DIR/downloads/seaweedfs.tar.gz" "${SEAWEEDFS_SHA256:-}"
-copy_local_or_download "qdrant" "$QDRANT_URL" "$BUNDLE_DIR/downloads/qdrant.tar.gz" "${QDRANT_SHA256:-}"
+copy_local_or_download "qdrant" "$QDRANT_ARCHIVE_URL" "$BUNDLE_DIR/downloads/qdrant.tar.gz" "${QDRANT_SHA256:-}"
 copy_local_or_download "nats" "$NATS_URL" "$BUNDLE_DIR/downloads/nats.tar.gz" "${NATS_SHA256:-}"
 copy_local_or_download "frpc" "$FRPC_URL" "$BUNDLE_DIR/downloads/frpc.tar.gz" "${FRPC_SHA256:-}"
 copy_local_or_download_file "$TRANSMISSION_SOURCE_ARCHIVE" "${TRANSMISSION_SOURCE_URL:-}" "$BUNDLE_DIR/downloads/$TRANSMISSION_SOURCE_ARCHIVE" "${TRANSMISSION_SOURCE_SHA256:-}"

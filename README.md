@@ -27,7 +27,7 @@ cp urls.example.env urls.env
 
 按需填 `urls.env`（不填时使用 `urls.pinned.env` 里的固定版本；`USE_GITHUB_LATEST=1` 才会尝试 GitHub latest）：
 - `SEAWEEDFS_URL`
-- `QDRANT_URL`
+- `QDRANT_ARCHIVE_URL`
 - `NATS_URL`
 - `FRPC_URL`
 - `TRANSMISSION_SOURCE_URL`
