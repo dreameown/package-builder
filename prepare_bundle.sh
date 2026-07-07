@@ -157,30 +157,52 @@ TRANSMISSION_SOURCE_ARCHIVE="${TRANSMISSION_SOURCE_ARCHIVE:-transmission-${TRANS
 log() { echo "[prepare] $*"; }
 warn() { echo "[prepare][warn] $*" >&2; }
 
-assert_nas_root_bound_systemd_unit() {
+assert_no_service_registry_unit_ref() {
   local unit_path="$1"
   local unit_name
   unit_name="$(basename "$unit_path")"
   [[ -f "$unit_path" ]] || { echo "[prepare] required systemd unit missing: $unit_path" >&2; exit 1; }
   if grep -q 'nas-service-registry\.service' "$unit_path"; then
     echo "[prepare] invalid $unit_name: nas-service-registry.service is not a real unit" >&2
-    echo "[prepare] bind service-registry consumers to nas-root.service, which owns the registry child process" >&2
+    echo "[prepare] depend on nas-root.service, which owns the registry child process" >&2
     exit 1
   fi
-  for key in Requires BindsTo PartOf After; do
-    local line item found
-    line="$(grep -E "^${key}=" "$unit_path" | head -n 1 || true)"
-    found=0
-    for item in ${line#*=}; do
-      if [[ "$item" == "nas-root.service" ]]; then
-        found=1
-        break
-      fi
-    done
-    if [[ "$found" != "1" ]]; then
-      echo "[prepare] invalid $unit_name: missing $key=... nas-root.service" >&2
-      exit 1
+}
+
+assert_unit_has_dependency() {
+  local unit_path="$1"
+  local key="$2"
+  local service_name="$3"
+  local log_prefix="$4"
+  local unit_name line item found
+  unit_name="$(basename "$unit_path")"
+  line="$(grep -E "^${key}=" "$unit_path" | head -n 1 || true)"
+  found=0
+  for item in ${line#*=}; do
+    if [[ "$item" == "$service_name" ]]; then
+      found=1
+      break
     fi
+  done
+  if [[ "$found" != "1" ]]; then
+    echo "[$log_prefix] invalid $unit_name: missing $key=... $service_name" >&2
+    exit 1
+  fi
+}
+
+assert_nas_root_ordered_systemd_unit() {
+  local unit_path="$1"
+  assert_no_service_registry_unit_ref "$unit_path"
+  for key in Requires After; do
+    assert_unit_has_dependency "$unit_path" "$key" "nas-root.service" "prepare"
+  done
+}
+
+assert_nas_root_bound_systemd_unit() {
+  local unit_path="$1"
+  assert_nas_root_ordered_systemd_unit "$unit_path"
+  for key in BindsTo PartOf; do
+    assert_unit_has_dependency "$unit_path" "$key" "nas-root.service" "prepare"
   done
 }
 
@@ -1102,7 +1124,7 @@ mkdir -p "$BUNDLE_DIR/apps/media-metadata/bin" \
 write_bootstrap_config "nas_media_metadata" "$BUNDLE_DIR/apps/media-metadata/config/config.json"
 require_copy "$ROOT_DIR/server-data-service/nas-data-modules/media-metadata-module/configs/config.example.json" "$BUNDLE_DIR/apps/media-metadata/config/"
 require_copy "$ROOT_DIR/server-data-service/nas-data-modules/media-metadata-module/deploy/systemd/nas-media-metadata.service" "$BUNDLE_DIR/apps/media-metadata/deploy/systemd/"
-assert_nas_root_bound_systemd_unit "$BUNDLE_DIR/apps/media-metadata/deploy/systemd/nas-media-metadata.service"
+assert_nas_root_ordered_systemd_unit "$BUNDLE_DIR/apps/media-metadata/deploy/systemd/nas-media-metadata.service"
 
 if [[ -n "${IROH_BIN_PATH:-}" && -x "${IROH_BIN_PATH:-}" ]]; then
   log "copy iroh binary from $IROH_BIN_PATH"
