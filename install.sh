@@ -1226,6 +1226,34 @@ must_exist() {
   [[ -e "$path" ]] || { echo "required path not found: $path" >&2; exit 1; }
 }
 
+assert_nas_root_bound_systemd_unit() {
+  local unit_path="$1"
+  local unit_name
+  unit_name="$(basename "$unit_path")"
+  [[ -f "$unit_path" ]] || { echo "[install] required systemd unit missing: $unit_path" >&2; exit 1; }
+  if grep -q 'nas-service-registry\.service' "$unit_path"; then
+    echo "[install] invalid $unit_name: nas-service-registry.service is not installed by NAS" >&2
+    echo "[install] rebuild the offline bundle; registry-owned modules must bind to nas-root.service" >&2
+    exit 1
+  fi
+  for key in Requires BindsTo PartOf After; do
+    local line item found
+    line="$(grep -E "^${key}=" "$unit_path" | head -n 1 || true)"
+    found=0
+    for item in ${line#*=}; do
+      if [[ "$item" == "nas-root.service" ]]; then
+        found=1
+        break
+      fi
+    done
+    if [[ "$found" != "1" ]]; then
+      echo "[install] invalid $unit_name: missing $key=... nas-root.service" >&2
+      echo "[install] rebuild the offline bundle from the current source before installing" >&2
+      exit 1
+    fi
+  done
+}
+
 setup_apt_mirror_cn() {
   local codename id
   if [[ "$SOURCE_PROFILE" != "cn" ]]; then
@@ -1660,9 +1688,11 @@ validate_bundle_layout() {
   must_exist "$APPS_DIR/playback-control/bin"
   must_exist "$APPS_DIR/playback-control/config/config.json"
   must_exist "$APPS_DIR/playback-control/deploy/systemd/nas-playback-control.service"
+  assert_nas_root_bound_systemd_unit "$APPS_DIR/playback-control/deploy/systemd/nas-playback-control.service"
   must_exist "$APPS_DIR/media-metadata/bin"
   must_exist "$APPS_DIR/media-metadata/config/config.json"
   must_exist "$APPS_DIR/media-metadata/deploy/systemd/nas-media-metadata.service"
+  assert_nas_root_bound_systemd_unit "$APPS_DIR/media-metadata/deploy/systemd/nas-media-metadata.service"
 
   must_exist "$BIN_DIR/nas-root-linux-$arch"
   must_exist "$BIN_DIR/nas-user-linux-$arch"
@@ -2540,7 +2570,8 @@ deploy_playback_control_module() {
   cp -f "$PLAYBACK_APP_ROOT/config/config.json" "$pb_conf_dir/config.json"
   chmod 0644 "$pb_conf_dir/config.json" 2>/dev/null || true
 
-  cp -f "$PLAYBACK_APP_ROOT/deploy/systemd/nas-playback-control.service" /etc/systemd/system/
+  assert_nas_root_bound_systemd_unit "$PLAYBACK_APP_ROOT/deploy/systemd/nas-playback-control.service"
+  install -m 0644 "$PLAYBACK_APP_ROOT/deploy/systemd/nas-playback-control.service" /etc/systemd/system/nas-playback-control.service
   systemctl daemon-reload
   systemctl enable nas-playback-control.service || true
 }
@@ -2571,7 +2602,8 @@ deploy_media_metadata_module() {
   cp -f "$MEDIA_METADATA_APP_ROOT/config/config.json" "$mm_conf_dir/config.json"
   chmod 0644 "$mm_conf_dir/config.json" 2>/dev/null || true
 
-  cp -f "$MEDIA_METADATA_APP_ROOT/deploy/systemd/nas-media-metadata.service" /etc/systemd/system/
+  assert_nas_root_bound_systemd_unit "$MEDIA_METADATA_APP_ROOT/deploy/systemd/nas-media-metadata.service"
+  install -m 0644 "$MEDIA_METADATA_APP_ROOT/deploy/systemd/nas-media-metadata.service" /etc/systemd/system/nas-media-metadata.service
   systemctl daemon-reload
   systemctl enable nas-media-metadata.service || true
 }
