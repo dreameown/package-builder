@@ -1126,6 +1126,42 @@ require_copy "$ROOT_DIR/server-data-service/nas-data-modules/media-metadata-modu
 require_copy "$ROOT_DIR/server-data-service/nas-data-modules/media-metadata-module/deploy/systemd/nas-media-metadata.service" "$BUNDLE_DIR/apps/media-metadata/deploy/systemd/"
 assert_nas_root_ordered_systemd_unit "$BUNDLE_DIR/apps/media-metadata/deploy/systemd/nas-media-metadata.service"
 
+log "build observability-module (system service, no docker)"
+mkdir -p "$BUNDLE_DIR/apps/observability/bin" \
+         "$BUNDLE_DIR/apps/observability/config" \
+         "$BUNDLE_DIR/apps/observability/deploy/systemd"
+(
+  cd "$ROOT_DIR/server-data-service/nas-data-modules/observability-module"
+  for arch in $TARGET_ARCHS; do
+    log "build observability-module for $TARGET_OS/$arch"
+    GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
+      go build -trimpath -ldflags="-s -w" \
+      -o "$BUNDLE_DIR/apps/observability/bin/observability-$TARGET_OS-$arch" ./cmd/observability
+  done
+)
+write_bootstrap_config "nas_observability" "$BUNDLE_DIR/apps/observability/config/config.json"
+require_copy "$ROOT_DIR/server-data-service/nas-data-modules/observability-module/configs/config.example.json" "$BUNDLE_DIR/apps/observability/config/"
+require_copy "$ROOT_DIR/server-data-service/nas-data-modules/observability-module/deploy/systemd/nas-observability.service" "$BUNDLE_DIR/apps/observability/deploy/systemd/"
+assert_nas_root_ordered_systemd_unit "$BUNDLE_DIR/apps/observability/deploy/systemd/nas-observability.service"
+
+log "build audit-module (system service, no docker)"
+mkdir -p "$BUNDLE_DIR/apps/audit/bin" \
+         "$BUNDLE_DIR/apps/audit/config" \
+         "$BUNDLE_DIR/apps/audit/deploy/systemd"
+(
+  cd "$ROOT_DIR/server-data-service/nas-data-modules/audit-module"
+  for arch in $TARGET_ARCHS; do
+    log "build audit-module for $TARGET_OS/$arch"
+    GOWORK=off CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$arch" \
+      go build -trimpath -ldflags="-s -w" \
+      -o "$BUNDLE_DIR/apps/audit/bin/audit-$TARGET_OS-$arch" ./cmd/audit
+  done
+)
+write_bootstrap_config "nas_audit" "$BUNDLE_DIR/apps/audit/config/config.json"
+require_copy "$ROOT_DIR/server-data-service/nas-data-modules/audit-module/configs/config.example.json" "$BUNDLE_DIR/apps/audit/config/"
+require_copy "$ROOT_DIR/server-data-service/nas-data-modules/audit-module/deploy/systemd/nas-audit.service" "$BUNDLE_DIR/apps/audit/deploy/systemd/"
+assert_nas_root_ordered_systemd_unit "$BUNDLE_DIR/apps/audit/deploy/systemd/nas-audit.service"
+
 if [[ -n "${IROH_BIN_PATH:-}" && -x "${IROH_BIN_PATH:-}" ]]; then
   log "copy iroh binary from $IROH_BIN_PATH"
   cp "$IROH_BIN_PATH" "$BUNDLE_DIR/bin/iroh"

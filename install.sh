@@ -24,6 +24,8 @@ AGENT_TOOLS_APP_ROOT="$APP_ROOT/agent-tools-system"
 FILE_GATEWAY_APP_ROOT="$APP_ROOT/file-gateway"
 PLAYBACK_APP_ROOT="$APP_ROOT/playback-control"
 MEDIA_METADATA_APP_ROOT="$APP_ROOT/media-metadata"
+OBSERVABILITY_APP_ROOT="$APP_ROOT/observability"
+AUDIT_APP_ROOT="$APP_ROOT/audit"
 WEB_STATIC_ROOT="${WEB_STATIC_ROOT:-$INSTALL_ROOT/web}"
 REMOTE_DISTRIBUTED_APP_INSTALLERS=(
   "sensenova-u1-runtime"
@@ -1506,6 +1508,45 @@ ensure_pm2_startup_for_root() {
   pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || warn "pm2 startup registration failed"
 }
 
+install_pm2_log_management() {
+  log "installing PM2 log management"
+  install -d -m 0755 /var/log/nas /var/log/nas/pm2
+
+  cat >/etc/logrotate.d/nas-pm2 <<'EOF'
+/var/log/nas/pm2/*.log {
+  daily
+  size 100M
+  rotate 14
+  missingok
+  notifempty
+  compress
+  delaycompress
+  copytruncate
+  create 0640 root root
+}
+EOF
+  chmod 0644 /etc/logrotate.d/nas-pm2
+
+  cat >/etc/systemd/system/nas-pm2-logs.service <<'EOF'
+[Unit]
+Description=NAS PM2 application log journal bridge
+After=pm2-root.service
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -lc 'install -d -m 0755 /var/log/nas/pm2; touch /var/log/nas/pm2/nas-backend-out.log /var/log/nas/pm2/nas-backend-error.log /var/log/nas/pm2/nexusgen-edge-proxy-out.log /var/log/nas/pm2/nexusgen-edge-proxy-error.log; exec /usr/bin/tail -n 0 -F /var/log/nas/pm2/nas-backend-out.log /var/log/nas/pm2/nas-backend-error.log /var/log/nas/pm2/nexusgen-edge-proxy-out.log /var/log/nas/pm2/nexusgen-edge-proxy-error.log'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 /etc/systemd/system/nas-pm2-logs.service
+  systemctl daemon-reload || warn "systemd daemon-reload failed after PM2 log service install"
+  systemctl enable nas-pm2-logs.service >/dev/null 2>&1 || warn "enable nas-pm2-logs.service failed"
+  systemctl restart nas-pm2-logs.service >/dev/null 2>&1 || warn "restart nas-pm2-logs.service failed"
+}
+
 extract_optional_package_bin() {
   local package_name="$1"
   local tar_file="$2"
@@ -1715,6 +1756,14 @@ validate_bundle_layout() {
   must_exist "$APPS_DIR/media-metadata/config/config.json"
   must_exist "$APPS_DIR/media-metadata/deploy/systemd/nas-media-metadata.service"
   assert_nas_root_ordered_systemd_unit "$APPS_DIR/media-metadata/deploy/systemd/nas-media-metadata.service"
+  must_exist "$APPS_DIR/observability/bin"
+  must_exist "$APPS_DIR/observability/config/config.json"
+  must_exist "$APPS_DIR/observability/deploy/systemd/nas-observability.service"
+  assert_nas_root_ordered_systemd_unit "$APPS_DIR/observability/deploy/systemd/nas-observability.service"
+  must_exist "$APPS_DIR/audit/bin"
+  must_exist "$APPS_DIR/audit/config/config.json"
+  must_exist "$APPS_DIR/audit/deploy/systemd/nas-audit.service"
+  assert_nas_root_ordered_systemd_unit "$APPS_DIR/audit/deploy/systemd/nas-audit.service"
 
   must_exist "$BIN_DIR/nas-root-linux-$arch"
   must_exist "$BIN_DIR/nas-user-linux-$arch"
@@ -2630,6 +2679,70 @@ deploy_media_metadata_module() {
   systemctl enable nas-media-metadata.service || true
 }
 
+deploy_observability_module() {
+  local src="$APPS_DIR/observability"
+  if [[ ! -d "$src" ]]; then
+    warn "observability bundle dir not found, skip deploy"
+    return 0
+  fi
+  log "deploying observability module"
+  rm -rf "$OBSERVABILITY_APP_ROOT"
+  mkdir -p "$OBSERVABILITY_APP_ROOT"
+  cp -R "$src/." "$OBSERVABILITY_APP_ROOT/"
+
+  local arch
+  arch="$(arch_to_go "$(uname -m)")"
+  local bin_src="$OBSERVABILITY_APP_ROOT/bin/observability-linux-$arch"
+  if [[ ! -x "$bin_src" ]]; then
+    echo "observability binary for linux-$arch not found: $bin_src" >&2
+    exit 1
+  fi
+  ln -sf "$(basename "$bin_src")" "$OBSERVABILITY_APP_ROOT/bin/observability"
+  chmod +x "$OBSERVABILITY_APP_ROOT/bin/observability" || true
+
+  local obs_conf_dir="${NAS_CONFIG_DIR:-/etc/nas}/observability"
+  mkdir -p "$obs_conf_dir"
+  cp -f "$OBSERVABILITY_APP_ROOT/config/config.json" "$obs_conf_dir/config.json"
+  chmod 0644 "$obs_conf_dir/config.json" 2>/dev/null || true
+
+  assert_nas_root_ordered_systemd_unit "$OBSERVABILITY_APP_ROOT/deploy/systemd/nas-observability.service"
+  install -m 0644 "$OBSERVABILITY_APP_ROOT/deploy/systemd/nas-observability.service" /etc/systemd/system/nas-observability.service
+  systemctl daemon-reload
+  systemctl enable nas-observability.service || true
+}
+
+deploy_audit_module() {
+  local src="$APPS_DIR/audit"
+  if [[ ! -d "$src" ]]; then
+    warn "audit bundle dir not found, skip deploy"
+    return 0
+  fi
+  log "deploying audit module"
+  rm -rf "$AUDIT_APP_ROOT"
+  mkdir -p "$AUDIT_APP_ROOT"
+  cp -R "$src/." "$AUDIT_APP_ROOT/"
+
+  local arch
+  arch="$(arch_to_go "$(uname -m)")"
+  local bin_src="$AUDIT_APP_ROOT/bin/audit-linux-$arch"
+  if [[ ! -x "$bin_src" ]]; then
+    echo "audit binary for linux-$arch not found: $bin_src" >&2
+    exit 1
+  fi
+  ln -sf "$(basename "$bin_src")" "$AUDIT_APP_ROOT/bin/audit"
+  chmod +x "$AUDIT_APP_ROOT/bin/audit" || true
+
+  local audit_conf_dir="${NAS_CONFIG_DIR:-/etc/nas}/audit"
+  mkdir -p "$audit_conf_dir"
+  cp -f "$AUDIT_APP_ROOT/config/config.json" "$audit_conf_dir/config.json"
+  chmod 0644 "$audit_conf_dir/config.json" 2>/dev/null || true
+
+  assert_nas_root_ordered_systemd_unit "$AUDIT_APP_ROOT/deploy/systemd/nas-audit.service"
+  install -m 0644 "$AUDIT_APP_ROOT/deploy/systemd/nas-audit.service" /etc/systemd/system/nas-audit.service
+  systemctl daemon-reload
+  systemctl enable nas-audit.service || true
+}
+
 install_systemd_services() {
   local infra_root="$APP_ROOT/nas-infra"
   local infra_build_root="$infra_root/build"
@@ -2987,8 +3100,8 @@ EOF
   cat > /etc/systemd/system/nas-stack.target <<'EOF'
 [Unit]
 Description=NAS Full Application Stack
-Wants=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service nas-media-metadata.service
-After=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service nas-media-metadata.service
+Wants=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-observability.service nas-audit.service
+After=nas-root.service nas-user.service nas-webdavd.service nas-mdns-agent.service nas-infra-nats.service nas-infra-qdrant.service frpc.service nas-mm-docker.service nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-observability.service nas-audit.service
 AllowIsolate=yes
 
 [Install]
@@ -3039,6 +3152,8 @@ EOF
   [[ -f /etc/systemd/system/nas-file-gateway.service ]] && systemctl enable nas-file-gateway.service || true
   [[ -f /etc/systemd/system/nas-playback-control.service ]] && systemctl enable nas-playback-control.service || true
   [[ -f /etc/systemd/system/nas-media-metadata.service ]] && systemctl enable nas-media-metadata.service || true
+  [[ -f /etc/systemd/system/nas-observability.service ]] && systemctl enable nas-observability.service || true
+  [[ -f /etc/systemd/system/nas-audit.service ]] && systemctl enable nas-audit.service || true
   [[ -f /etc/systemd/system/nas-index-maintenance.timer ]] && systemctl enable nas-index-maintenance.timer || true
   [[ -f /etc/systemd/system/nas-system-snapshot.timer ]] && systemctl enable nas-system-snapshot.timer || true
   [[ -f /etc/systemd/system/nas-storage-maintenance.timer ]] && systemctl enable nas-storage-maintenance.timer || true
@@ -3079,7 +3194,7 @@ install_safe_shutdown_guard() {
 Description=NAS Safe Shutdown Guard
 Documentation=man:systemd.special(7)
 DefaultDependencies=no
-After=nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-user.service nas-mm-docker.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service nas-infra-qdrant.service nas-infra-nats.service nas-root.service docker.service
+After=nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-observability.service nas-audit.service nas-user.service nas-mm-docker.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service nas-infra-qdrant.service nas-infra-nats.service nas-root.service docker.service
 Before=shutdown.target reboot.target halt.target kexec.target
 Conflicts=shutdown.target reboot.target halt.target kexec.target
 
@@ -3124,7 +3239,7 @@ start_services() {
   fi
   systemctl restart avahi-daemon || true
   systemctl restart nas-mdns-agent.service || systemctl start nas-mdns-agent.service || true
-  systemctl start nas-file-gateway.service nas-playback-control.service nas-media-metadata.service || true
+  systemctl start nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-observability.service nas-audit.service || true
   systemctl start nas-infra-nats.service nas-infra-qdrant.service || true
   systemctl start nas-agent-tools-system.service || true
   if install_uses_ai_docker_runtime; then
@@ -3397,6 +3512,7 @@ main() {
   setup_npm_mirror_cn
   ensure_pm2
   ensure_pm2_startup_for_root
+  install_pm2_log_management
 
   mkdir -p "$DATA_ROOT" "$INSTALL_ROOT"
   ensure_nas_env_and_dirs
@@ -3434,6 +3550,8 @@ main() {
   deploy_file_gateway_module
   deploy_playback_control_module
   deploy_media_metadata_module
+  deploy_observability_module
+  deploy_audit_module
   restart_core_services_strict
   restart_default_storaged_pool_units
   start_services

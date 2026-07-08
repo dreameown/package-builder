@@ -83,6 +83,13 @@ cd build_package
 bash prepare_bundle.sh
 ```
 
+如果需要先拉取当前打包依赖源码仓库的最新提交，再执行同一套打包流程：
+
+```bash
+cd build_package
+bash prepare_latest_bundle.sh --profile full
+```
+
 默认 `--source-profile cn`，会把 apt/docker/npm/pip/go 以及 Docker build args 切到国内源。需要海外官方源版本时：
 
 ```bash
