@@ -35,6 +35,7 @@ def main() -> int:
     socket_defaults = root / "nas_all_in_one/pkg/config/mm_nas_socket_defaults.go"
     mm_installer = root / "build_package/mm_docker/install-mm-docker.sh"
     root_installer = root / "build_package/install.sh"
+    bundle_preparer = root / "build_package/prepare_bundle.sh"
 
     try:
         pd = load_json(project_default)
@@ -68,6 +69,7 @@ def main() -> int:
         "video-pipeline-module",
         "mm-index-module",
         "text-index-module",
+        "content-search-module",
         "memory-index-module",
         "file-gateway-module",
     ]
@@ -94,6 +96,7 @@ def main() -> int:
         "nas_mm_video_pipe",
         "nas_mm_index",
         "nas_mm_text_index",
+        "nas_mm_content_search",
         "nas_mm_memory_index",
     ]
     for k in required_full_keys:
@@ -168,6 +171,7 @@ def main() -> int:
         "video-pipeline-module": "nas_mm_video_pipe",
         "mm-index-module": "nas_mm_index",
         "text-index-module": "nas_mm_text_index",
+        "content-search-module": "nas_mm_content_search",
         "memory-index-module": "nas_mm_memory_index",
     }
     allowed_bootstrap_keys = {"config_module", "gateway_config_url", "request_timeout_ms"}
@@ -182,6 +186,11 @@ def main() -> int:
     except Exception as exc:
         errors.append(f"failed to read root installer {root_installer}: {exc}")
         root_installer_text = ""
+    try:
+        bundle_preparer_text = bundle_preparer.read_text(encoding="utf-8")
+    except Exception as exc:
+        errors.append(f"failed to read bundle preparer {bundle_preparer}: {exc}")
+        bundle_preparer_text = ""
     mm_qdrant_init = module_root / "mm-index-module/db-init/init-qdrant.sh"
     try:
         mm_qdrant_init_text = mm_qdrant_init.read_text(encoding="utf-8")
@@ -208,6 +217,22 @@ def main() -> int:
         materialize_call = f'write_mm_bootstrap_config {expected_module_key} "$STACK_ROOT/nas-mm-modules/{mod_name}/configs/config.json"'
         if installer_text and materialize_call not in installer_text:
             errors.append(f"{mm_installer}: missing bootstrap materialization for {mod_name} ({expected_module_key})")
+        copy_call = f'require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/{mod_name}" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"'
+        if bundle_preparer_text and copy_call not in bundle_preparer_text:
+            errors.append(f"{bundle_preparer}: missing bundle copy for {mod_name}")
+        dockerfile_path = mod_dir / "Dockerfile"
+        if dockerfile_path.exists():
+            try:
+                dockerfile_text = dockerfile_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(f"failed to read Dockerfile {dockerfile_path}: {exc}")
+                dockerfile_text = ""
+            binary_match = re.search(r"COPY\s+bin/([A-Za-z0-9_.-]+)\s+", dockerfile_text)
+            if binary_match:
+                binary_name = binary_match.group(1)
+                build_output = f'-o "bin/{binary_name}"'
+                if bundle_preparer_text and build_output not in bundle_preparer_text:
+                    errors.append(f"{bundle_preparer}: missing runtime binary build for {mod_name} ({binary_name})")
 
         cfg_path = module_root / mod_name / "configs/config.json"
         if not cfg_path.exists():

@@ -16,7 +16,7 @@ MM_DOCKER_IMAGE_PREFIX_VALUE="${MM_DOCKER_IMAGE_PREFIX:-}"
 MM_DOCKER_REBUILD_IMAGES_VALUE="${MM_DOCKER_REBUILD_IMAGES:-0}"
 MM_DOCKER_REBUILD_MODE_VALUE="${MM_DOCKER_REBUILD_MODE:-}"
 MM_DOCKER_REBUILD_SERVICES_VALUE="${MM_DOCKER_REBUILD_SERVICES:-}"
-DEFAULT_INSTALL_REBUILD_SERVICES="nas-mm-gateway core-meta-module context-gate-module face-pipeline-module face-model-service animal-pipeline-module animal-model-service video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module doc-ocr-module doc-postprocess-module"
+DEFAULT_INSTALL_REBUILD_SERVICES="nas-mm-gateway core-meta-module context-gate-module face-pipeline-module face-model-service animal-pipeline-module animal-model-service video-pipeline-module thumbnail-module mm-index-module text-index-module content-search-module memory-index-module doc-ocr-module doc-postprocess-module"
 MM_DOCKER_INSTALL_REBUILD_MODE_VALUE="${MM_DOCKER_INSTALL_REBUILD_MODE:-selected}"
 MM_DOCKER_INSTALL_REBUILD_SERVICES_VALUE="${MM_DOCKER_INSTALL_REBUILD_SERVICES:-$DEFAULT_INSTALL_REBUILD_SERVICES}"
 MM_DOCKER_FORCE_REBUILD_SERVICES_VALUE="${MM_DOCKER_FORCE_REBUILD_SERVICES:-0}"
@@ -379,7 +379,7 @@ run_install_time_rebuild() {
   service_image_name() {
     case "$1" in
       nas-mm-gateway) echo "nas-mm-gateway:local" ;;
-      core-meta-module|context-gate-module|face-pipeline-module|animal-pipeline-module|thumbnail-module|mm-index-module|text-index-module|video-pipeline-module|memory-index-module|doc-ocr-module|doc-postprocess-module)
+      core-meta-module|context-gate-module|face-pipeline-module|animal-pipeline-module|thumbnail-module|mm-index-module|text-index-module|content-search-module|video-pipeline-module|memory-index-module|doc-ocr-module|doc-postprocess-module)
         echo "$1:local" ;;
       face-model-service) echo "face-model-service:local" ;;
       animal-model-service) echo "animal-model-service:local" ;;
@@ -404,7 +404,7 @@ run_install_time_rebuild() {
     context_dir="$(service_context_dir "$svc")"
     image_sha="$(context_sha "$context_dir")"
     case "$svc" in
-      nas-mm-gateway|core-meta-module|face-pipeline-module|animal-pipeline-module|mm-index-module|text-index-module)
+      nas-mm-gateway|core-meta-module|face-pipeline-module|animal-pipeline-module|mm-index-module|text-index-module|content-search-module)
         common_base_sha="$(image_context_sha "${MM_DOCKER_ALPINE_RUNTIME_BASE_IMAGE:-nas-mm-alpine-runtime-base:local}")"
         image_sha="$(printf '%s  service\n%s  common-base\n' "$image_sha" "$common_base_sha" | sha256sum | awk '{print $1}')"
         ;;
@@ -447,7 +447,7 @@ run_install_time_rebuild() {
           "$STACK_ROOT/nas-mm-gateway"
         : > "$IMAGE_CHANGE_DIR/$svc"
         ;;
-      core-meta-module|face-pipeline-module|animal-pipeline-module|mm-index-module|text-index-module)
+      core-meta-module|face-pipeline-module|animal-pipeline-module|mm-index-module|text-index-module|content-search-module)
         echo "[install-mm-docker] building docker image: ${svc}:local"
         docker build \
           --label "org.nas.context-sha=$image_sha" \
@@ -642,6 +642,7 @@ mm_docker_stack_running() {
     thumbnail-module
     mm-index-module
     text-index-module
+    content-search-module
     memory-index-module
   )
   local name
@@ -694,6 +695,7 @@ write_mm_bootstrap_config nas_mm_animal_pipe "$STACK_ROOT/nas-mm-modules/animal-
 write_mm_bootstrap_config nas_mm_video_pipe "$STACK_ROOT/nas-mm-modules/video-pipeline-module/configs/config.json"
 write_mm_bootstrap_config nas_mm_index "$STACK_ROOT/nas-mm-modules/mm-index-module/configs/config.json"
 write_mm_bootstrap_config nas_mm_text_index "$STACK_ROOT/nas-mm-modules/text-index-module/configs/config.json"
+write_mm_bootstrap_config nas_mm_content_search "$STACK_ROOT/nas-mm-modules/content-search-module/configs/config.json"
 write_mm_bootstrap_config nas_mm_memory_index "$STACK_ROOT/nas-mm-modules/memory-index-module/configs/config.json"
 
 if [[ -f /etc/nas/nas.env ]]; then
@@ -874,6 +876,7 @@ if [[ "$ALLOW_PULL" == "1" && -n "$IMAGE_PREFIX" ]]; then
     thumbnail-module:local \
     mm-index-module:local \
     text-index-module:local \
+    content-search-module:local \
     memory-index-module:local \
     doc-ocr-module:local \
     doc-postprocess-module:local; do
@@ -983,6 +986,14 @@ services:
     networks:
       - nas-internal
 
+  content-search-module:
+    image: content-search-module:local
+    container_name: content-search-module
+    restart: unless-stopped
+    volumes: *nas-mm-volumes
+    networks:
+      - nas-internal
+
   memory-index-module:
     image: memory-index-module:local
     container_name: memory-index-module
@@ -1031,7 +1042,7 @@ AUTO_BUILD_MISSING_MODEL_SERVICES="${MM_DOCKER_AUTO_BUILD_MISSING_MODEL_SERVICES
 BACKGROUND_BUILD_MISSING_HEAVY="${MM_DOCKER_BACKGROUND_BUILD_MISSING_HEAVY:-1}"
 REBUILD_IMAGES="${MM_DOCKER_REBUILD_IMAGES:-0}"
 REBUILD_MODE="${MM_DOCKER_REBUILD_MODE:-}"
-REBUILD_SERVICES="${MM_DOCKER_REBUILD_SERVICES:-core-meta-module context-gate-module face-pipeline-module animal-pipeline-module video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module}"
+REBUILD_SERVICES="${MM_DOCKER_REBUILD_SERVICES:-core-meta-module context-gate-module face-pipeline-module animal-pipeline-module video-pipeline-module thumbnail-module mm-index-module text-index-module content-search-module memory-index-module}"
 DEFERRED_HEAVY_SERVICES=()
 START_SERVICES=()
 
@@ -1066,6 +1077,7 @@ ensure_lightweight_images() {
     "thumbnail-module|thumbnail-module:local"
     "mm-index-module|mm-index-module:local"
     "text-index-module|text-index-module:local"
+    "content-search-module|content-search-module:local"
     "memory-index-module|memory-index-module:local"
   )
   for item in "${targets[@]}"; do
@@ -1249,6 +1261,7 @@ start_available_services() {
     thumbnail-module
     mm-index-module
     text-index-module
+    content-search-module
     memory-index-module
   )
   local deferred=()
@@ -1559,6 +1572,7 @@ write_mm_module_service nas-mm-animal-pipeline.service "NAS MM Animal Pipeline M
 write_mm_module_service nas-mm-video-pipeline.service "NAS MM Video Pipeline Module (UDS)" "nas-mm-modules/video-pipeline-module" video-pipeline-module
 write_mm_module_service nas-mm-index.service "NAS MM Index Module (UDS)" "nas-mm-modules/mm-index-module" mm-index-module
 write_mm_module_service nas-mm-text-index.service "NAS MM Text Index Module (UDS)" "nas-mm-modules/text-index-module" text-index-module
+write_mm_module_service nas-mm-content-search.service "NAS MM Content Search Module (UDS)" "nas-mm-modules/content-search-module" content-search-module
 write_mm_module_service nas-mm-memory-index.service "NAS MM Memory Index Module (UDS)" "nas-mm-modules/memory-index-module" memory-index-module
 
 runtime_config_previous_sha="$(cat "$CONFIG_STATE_FILE" 2>/dev/null || true)"

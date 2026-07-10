@@ -2155,7 +2155,7 @@ deploy_nas_mm_docker_stack() {
   if [[ -x "$MM_DOCKER_APP_ROOT/install-mm-docker.sh" ]]; then
     local default_mm_rebuild="0"
     local default_mm_rebuild_mode="keep"
-    local default_mm_rebuild_services="nas-mm-gateway core-meta-module context-gate-module face-pipeline-module face-model-service animal-pipeline-module animal-model-service video-pipeline-module thumbnail-module mm-index-module text-index-module memory-index-module doc-ocr-module doc-postprocess-module"
+    local default_mm_rebuild_services="nas-mm-gateway core-meta-module context-gate-module face-pipeline-module face-model-service animal-pipeline-module animal-model-service video-pipeline-module thumbnail-module mm-index-module text-index-module content-search-module memory-index-module doc-ocr-module doc-postprocess-module"
     local default_mm_install_rebuild_mode="selected"
     local default_mm_install_rebuild_services="$default_mm_rebuild_services"
     MM_DOCKER_AUTO_BUILD_MISSING_MODEL_SERVICES="${MM_DOCKER_AUTO_BUILD_MISSING_MODEL_SERVICES:-0}" \

@@ -441,6 +441,15 @@ build_mm_runtime_binaries() {
   )
   chmod +x "$mm_root/nas-mm-modules/text-index-module/bin/text-index-module"
 
+  mkdir -p "$mm_root/nas-mm-modules/content-search-module/bin"
+  (
+    cd "$mm_root/nas-mm-modules/content-search-module"
+    GOWORK=off CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+      go build -trimpath -ldflags="-s -w" \
+      -o "bin/content-search-module" ./cmd/content-search
+  )
+  chmod +x "$mm_root/nas-mm-modules/content-search-module/bin/content-search-module"
+
   mkdir -p "$mm_root/nas-mm-modules/mm-index-module/bin"
   (
     cd "$mm_root/nas-mm-modules/mm-index-module"
@@ -1067,6 +1076,7 @@ require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/face-pipeline-module"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/face-model-service" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/mm-index-module" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/text-index-module" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
+require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/content-search-module" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/memory-index-module" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/doc-ocr-module" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
 require_copy "$ROOT_DIR/server-data-service/nas-mm-modules/doc-postprocess-module" "$BUNDLE_DIR/apps/nas-mm-docker/nas-mm-modules/"
