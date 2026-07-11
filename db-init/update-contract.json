@@ -253,6 +253,14 @@
             "last_error",
             "created_at_unix",
             "updated_at_unix"
+          ],
+          "scheduler_runs": [
+            "run_id",
+            "pipeline_id",
+            "status",
+            "run_json",
+            "created_at_unix",
+            "updated_at_unix"
           ]
         }
       }
