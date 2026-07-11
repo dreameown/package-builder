@@ -529,6 +529,25 @@ prune_bundle_generated_artifacts() {
     -prune \
     -exec rm -rf {} + >/dev/null 2>&1 || true
 
+  # Module source trees are included as Docker build contexts. Test sources do
+  # not belong to the runtime contract and need to be removed before archiving.
+  find "$bundle_root/apps" \
+    -type f \
+    \( -name '*_test.go' -o -name '*.test.*' -o -name '*.spec.*' \) \
+    -delete
+
+  find "$bundle_root/apps" \
+    -type d \
+    \( -name 'test' -o -name 'tests' -o -name '__tests__' \) \
+    -prune \
+    -exec rm -rf {} +
+
+  # Markdown is source documentation only; runtime components do not consume it.
+  find "$bundle_root/apps" \
+    -type f \
+    -iname '*.md' \
+    -delete
+
   find "$bundle_root/apps" \
     -path '*/dist/*' \
     -type f \
