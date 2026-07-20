@@ -932,6 +932,9 @@ mkdir -p "$BUNDLE_DIR/apps/nexusgen-server"
 safe_copy "$NEXUSGEN_DIR/server/dist" "$BUNDLE_DIR/apps/nexusgen-server/"
 safe_copy "$NEXUSGEN_DIR/server/package.json" "$BUNDLE_DIR/apps/nexusgen-server/"
 require_copy "$NEXUSGEN_DIR/server/package-lock.json" "$BUNDLE_DIR/apps/nexusgen-server/"
+# install.sh installs prod deps with `pnpm --frozen-lockfile`, so the pnpm lockfile
+# must ship too (package-lock.json alone is not enough for pnpm).
+[[ -f "$NEXUSGEN_DIR/server/pnpm-lock.yaml" ]] && safe_copy "$NEXUSGEN_DIR/server/pnpm-lock.yaml" "$BUNDLE_DIR/apps/nexusgen-server/" || true
 safe_copy "$NEXUSGEN_DIR/server/pm2.config.cjs" "$BUNDLE_DIR/apps/nexusgen-server/"
 safe_copy "$NEXUSGEN_DIR/server/runtime-bootstrap.cjs" "$BUNDLE_DIR/apps/nexusgen-server/"
 
@@ -944,6 +947,7 @@ safe_copy "$NEXUSGEN_DIR/edge-proxy/dist" "$BUNDLE_DIR/apps/edge-proxy/"
 safe_copy "$NEXUSGEN_DIR/edge-proxy/config" "$BUNDLE_DIR/apps/edge-proxy/"
 safe_copy "$NEXUSGEN_DIR/edge-proxy/package.json" "$BUNDLE_DIR/apps/edge-proxy/"
 require_copy "$NEXUSGEN_DIR/edge-proxy/package-lock.json" "$BUNDLE_DIR/apps/edge-proxy/"
+[[ -f "$NEXUSGEN_DIR/edge-proxy/pnpm-lock.yaml" ]] && safe_copy "$NEXUSGEN_DIR/edge-proxy/pnpm-lock.yaml" "$BUNDLE_DIR/apps/edge-proxy/" || true
 safe_copy "$NEXUSGEN_DIR/edge-proxy/pm2.config.cjs" "$BUNDLE_DIR/apps/edge-proxy/"
 safe_copy "$NEXUSGEN_DIR/edge-proxy/runtime-bootstrap.cjs" "$BUNDLE_DIR/apps/edge-proxy/"
 

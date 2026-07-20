@@ -37,7 +37,8 @@ log "installing runtime deps (openvino-genai + transformers)"
 model_dir="${AI_GENAI_NPU_MODEL_DIR:-}"
 if [[ -z "$model_dir" ]]; then
   model_root="${NAS_AI_MODEL_DIR:-${NAS_AI_MODEL_ROOT_HOST:-}}"
-  model_dir="${model_root:-/opt/nas/system/nas-ai/models}/${AI_GENAI_NPU_SERVED_MODEL:-private/llm-lite}"
+  [[ -n "$model_root" ]] || die "NAS_AI_MODEL_DIR not set (expected from /etc/nas/nas.env); export AI_GENAI_NPU_MODEL_DIR or NAS_AI_MODEL_DIR"
+  model_dir="${model_root}/${AI_GENAI_NPU_SERVED_MODEL:-private/llm-lite}"
 fi
 
 systemctl daemon-reload
