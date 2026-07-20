@@ -449,16 +449,19 @@ def main() -> None:
                 validate_runtime_schema(clean_schema_path, name, [nexusgen_server_src])
             runtime_sources = module.get("runtime_schema_sources", [])
             if runtime_sources:
-                if repo_root is None:
+                if name == "nexusgen-server" and nexusgen_server_src is not None:
+                    resolved_sources = [nexusgen_server_src]
+                elif repo_root is None:
                     fail(f"{name}: runtime_schema_sources requires --repo-root")
-                if not isinstance(runtime_sources, list):
-                    fail(f"{name}: runtime_schema_sources must be a list")
-                resolved_sources = []
-                for rel in runtime_sources:
-                    rel_path = str(rel).strip()
-                    if not rel_path:
-                        fail(f"{name}: runtime_schema_sources contains empty path")
-                    resolved_sources.append(repo_root / rel_path)
+                else:
+                    if not isinstance(runtime_sources, list):
+                        fail(f"{name}: runtime_schema_sources must be a list")
+                    resolved_sources = []
+                    for rel in runtime_sources:
+                        rel_path = str(rel).strip()
+                        if not rel_path:
+                            fail(f"{name}: runtime_schema_sources contains empty path")
+                        resolved_sources.append(repo_root / rel_path)
                 if runtime_schema_mode == RUNTIME_SCHEMA_MODE_FORBID_DDL:
                     validate_runtime_has_no_sqlite_ddl(name, resolved_sources)
                 elif runtime_schema_mode == RUNTIME_SCHEMA_MODE_MIRROR_DDL:

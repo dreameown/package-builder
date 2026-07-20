@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+NEXUSGEN_SOURCE_DIR="${NEXUSGEN_DIR:-$ROOT_DIR/nexusgen1-rescue-clean}"
 
 fail() {
   echo "[release-guard] $*" >&2
@@ -113,11 +114,13 @@ if scan_regex 'AI_UPSTREAM_CHAT_BASE_URL=http://llm-runtime|AI_UPSTREAM_EMBED_(C
 fi
 
 if scan_regex 'AI_GATEWAY_LISTEN|NAS_MM_GATEWAY_HTTP_BASE|127\.0\.0\.1:82/v1|:82/v1|127\.0\.0\.1:8100|localhost:8100|:8100|0\.0\.0\.0:191[0-9]+|DOC_OCR_BIND|DOC_POSTPROCESS_BIND|FACE_MODEL_BIND|ANIMAL_MODEL_BIND|DOC_POSTPROCESS_DOC_OCR_BASE_URL|module\.base_url' \
-  "$ROOT_DIR/server-data-service" \
+	  "$ROOT_DIR/server-data-service" \
 	  "$ROOT_DIR/build_package" \
-	  "$ROOT_DIR/nexusgen1-rescue-clean" \
+	  "$NEXUSGEN_SOURCE_DIR/server" \
+	  "$NEXUSGEN_SOURCE_DIR/edge-proxy" \
 	  "$ROOT_DIR/nas_all_in_one" \
 	  --glob '!build_package/output/**' \
+	  --glob '!**/check_no_docker_tcp_contracts.sh' \
 	  --glob '!scripts/check_no_docker_tcp_contracts.sh' \
 	  --glob '!check_no_docker_tcp_contracts.sh' \
 	  --glob '!build_package/scripts/check_no_docker_tcp_contracts.sh'; then

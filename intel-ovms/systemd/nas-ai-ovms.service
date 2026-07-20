@@ -1,0 +1,18 @@
+[Unit]
+Description=NAS Intel OpenVINO Model Server (Qwen3.6 GPU)
+After=network-online.target
+Wants=network-online.target
+Before=nas-ai-ovms-proxy.service nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/nas/nas.env
+EnvironmentFile=/opt/nas-stack/apps/intel-ovms/ovms.env
+ExecStart=/opt/nas-stack/apps/intel-ovms/run-ovms.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=0
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

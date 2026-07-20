@@ -19,6 +19,7 @@ INSTALL_ROOT="${INSTALL_ROOT:-/opt/nas-stack}"
 APP_ROOT="$INSTALL_ROOT/apps"
 APP_INSTALLER_ROOT="$INSTALL_ROOT/app-installers"
 AI_APP_ROOT="$APP_ROOT/ai-system"
+INTEL_OVMS_APP_ROOT="$APP_ROOT/intel-ovms"
 MM_DOCKER_APP_ROOT="$APP_ROOT/nas-mm-docker"
 AGENT_TOOLS_APP_ROOT="$APP_ROOT/agent-tools-system"
 FILE_GATEWAY_APP_ROOT="$APP_ROOT/file-gateway"
@@ -36,6 +37,7 @@ SOURCE_PROFILE="${SOURCE_PROFILE:-cn}"
 # - full: deploy + enable ai-system runtime + gateway + workers
 # - dev: cloud AI mode, deploy gateway/workers only (no local ai docker runtime/watchdog)
 INSTALL_PROFILE="${INSTALL_PROFILE:-full}" # deprecated: prefer --profile
+AI_RUNTIME_BACKEND="${AI_RUNTIME_BACKEND:-llama-vulkan}"
 case "$INSTALL_PROFILE" in
   full|dev) ;;
   *)
@@ -59,12 +61,21 @@ if [[ -f "$CONFIGS_DIR/urls.env" ]]; then
   source "$CONFIGS_DIR/urls.env"
 fi
 
+# The bundle records the selected local inference runtime so an install does
+# not require the caller to repeat the prepare-time --ai-runtime option.
+if [[ -f "$CONFIGS_DIR/ai-runtime.env" ]]; then
+  # shellcheck source=/dev/null
+  source "$CONFIGS_DIR/ai-runtime.env"
+fi
+
 usage() {
   cat <<USAGE
 usage: $0 [options]
 
 Options:
   --profile <full|dev>          install profile (default: full)
+  --ai-runtime <llama-vulkan|intel-ovms>
+                                local LLM runtime (default: bundle selection)
   --source-profile <cn|global>  source mirror profile (default: cn)
   -h, --help                    show this help
 
@@ -77,6 +88,7 @@ Docker registry credentials can be injected through environment variables:
 Examples:
   sudo bash install.sh --profile dev
   sudo bash install.sh --profile full --source-profile global
+  sudo bash install.sh --profile full --ai-runtime intel-ovms
 USAGE
 }
 
@@ -88,6 +100,8 @@ while [[ $# -gt 0 ]]; do
       INSTALL_PROFILE="${2:-}"; shift 2 ;;
     --source-profile)
       SOURCE_PROFILE="${2:-}"; shift 2 ;;
+    --ai-runtime)
+      AI_RUNTIME_BACKEND="${2:-}"; shift 2 ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -105,6 +119,17 @@ case "$INSTALL_PROFILE" in
     exit 2
     ;;
 esac
+case "$AI_RUNTIME_BACKEND" in
+  llama-vulkan|intel-ovms) ;;
+  *)
+    echo "[install] invalid AI runtime: $AI_RUNTIME_BACKEND (expected: llama-vulkan|intel-ovms)" >&2
+    exit 2
+    ;;
+esac
+if [[ "$INSTALL_PROFILE" == "dev" && "$AI_RUNTIME_BACKEND" != "llama-vulkan" ]]; then
+  echo "[install] intel-ovms requires --profile full" >&2
+  exit 2
+fi
 
 if [[ -f "$SCRIPT_DIR/source-profile.sh" ]]; then
   # shellcheck source=source-profile.sh
@@ -130,10 +155,10 @@ NAS_DEFAULT_AGENT_ATTACHMENT_DIR="${NAS_DEFAULT_AGENT_ATTACHMENT_DIR:-${NAS_DEFA
 NAS_DEFAULT_AGENT_GENERATED_DIR="${NAS_DEFAULT_AGENT_GENERATED_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/generated}"
 NAS_DEFAULT_AGENT_TOOLS_HOME="${NAS_DEFAULT_AGENT_TOOLS_HOME:-${NAS_DEFAULT_DOCKER_WORKSPACE_ROOT}/agent-tools-system}"
 
-# Auto-detect profile when --profile not explicitly provided.
-# This prevents dev bundles from accidentally installing as full (docker required).
+# Auto-detect profile when --profile not explicitly provided. Intel OVMS is a
+# full bare-metal runtime and deliberately has no ai-system compose file.
 if [[ "${profile_arg_provided}" -eq 0 ]]; then
-  if [[ ! -f "$APPS_DIR/ai-system/docker-compose.yml" ]]; then
+  if [[ "$AI_RUNTIME_BACKEND" == "llama-vulkan" && ! -f "$APPS_DIR/ai-system/docker-compose.yml" ]]; then
     if [[ "$INSTALL_PROFILE" != "dev" ]]; then
       echo "[install] auto-detected dev bundle (missing apps/ai-system/docker-compose.yml); forcing --profile dev"
     fi
@@ -142,7 +167,11 @@ if [[ "${profile_arg_provided}" -eq 0 ]]; then
 fi
 
 install_uses_ai_docker_runtime() {
-  [[ "$INSTALL_PROFILE" == "full" ]]
+  [[ "$INSTALL_PROFILE" == "full" && "$AI_RUNTIME_BACKEND" == "llama-vulkan" ]]
+}
+
+install_uses_ai_ovms_runtime() {
+  [[ "$INSTALL_PROFILE" == "full" && "$AI_RUNTIME_BACKEND" == "intel-ovms" ]]
 }
 
 # Auto-install docker when it is missing on target host.
@@ -1734,6 +1763,21 @@ validate_bundle_layout() {
     must_exist "$APPS_DIR/ai-system/deploy/systemd/nas-ai-runtime-watchdog.service"
     must_exist "$APPS_DIR/ai-system/deploy/systemd/nas-ai-runtime-watchdog.timer"
   fi
+  if install_uses_ai_ovms_runtime; then
+    must_exist "$APPS_DIR/intel-ovms/install-intel-ovms.sh"
+    must_exist "$APPS_DIR/intel-ovms/run-ovms.sh"
+    must_exist "$APPS_DIR/intel-ovms/wait-ovms.sh"
+    must_exist "$APPS_DIR/intel-ovms/ovms-openai-proxy.py"
+    must_exist "$APPS_DIR/intel-ovms/ovms.env"
+    must_exist "$APPS_DIR/intel-ovms/systemd/nas-ai-ovms.service"
+    must_exist "$APPS_DIR/intel-ovms/systemd/nas-ai-ovms-proxy.service"
+    must_exist "$APPS_DIR/intel-ovms/genai-npu-shim.py"
+    must_exist "$APPS_DIR/intel-ovms/run-genai-npu.sh"
+    must_exist "$APPS_DIR/intel-ovms/install-genai-npu.sh"
+    must_exist "$APPS_DIR/intel-ovms/systemd/nas-ai-genai-npu.service"
+    must_exist "$APPS_DIR/intel-ovms/artifacts/ovms_ubuntu24_2026.2.1_python_off.tar.gz"
+    must_exist "$APPS_DIR/intel-ovms/artifacts/linux-npu-driver-v1.33.0-ubuntu2404.tar.gz"
+  fi
 
   # nas-mm runtime is Docker + Unix sockets. The compose stack must not publish ports.
   must_exist "$APPS_DIR/nas-mm-docker/install-mm-docker.sh"
@@ -2054,9 +2098,12 @@ deploy_ai_module() {
 
     # Stop systemd unit first (it calls start/stop scripts).
     if command -v systemctl >/dev/null 2>&1; then
-      systemctl disable --now nas-ai-module.service nas-ai-runtime.service nas-ai-gateway.service \
+      systemctl disable --now nas-ai-module.service nas-ai-runtime.service nas-ai-runtime-watchdog.timer \
+        nas-ai-ovms-proxy.service nas-ai-ovms.service nas-ai-gateway.service \
         nas-ai-worker-cpu.service nas-ai-worker-gpu.service nas-ai-worker-npu.service >/dev/null 2>&1 || true
-      rm -f /etc/systemd/system/nas-ai-worker-npu.service 2>/dev/null || true
+      rm -f /etc/systemd/system/nas-ai-worker-npu.service \
+        /etc/systemd/system/nas-ai-ovms.service \
+        /etc/systemd/system/nas-ai-ovms-proxy.service 2>/dev/null || true
     fi
 
     # Best-effort: bring down compose runtime if old files exist.
@@ -2074,7 +2121,7 @@ deploy_ai_module() {
     cleanup_legacy_docker_containers
   }
 
-  if install_uses_ai_docker_runtime; then
+  if install_uses_ai_docker_runtime || install_uses_ai_ovms_runtime; then
     cleanup_ai_runtime "$AI_APP_ROOT"
   fi
 
@@ -2119,6 +2166,67 @@ deploy_ai_module() {
     AI_ENABLE_DOCKER_RUNTIME="$ai_docker_runtime" \
     AI_INSTALL_SYSTEMD_START_MODE=defer \
     "$AI_APP_ROOT/scripts/install-systemd.sh"
+}
+
+deploy_intel_ovms_runtime() {
+  install_uses_ai_ovms_runtime || return 0
+  log "deploying bare-metal Intel OVMS runtime"
+  local previous_model_kind=""
+  local previous_model_source=""
+  local previous_model_repository=""
+  local previous_model_root=""
+  local preserve_previous_model_source="0"
+  if [[ -f "$INTEL_OVMS_APP_ROOT/ovms.env" ]]; then
+    previous_model_kind="$(awk -F= '$1 == "AI_OVMS_MODEL_SOURCE_KIND" { print substr($0, index($0, "=") + 1) }' "$INTEL_OVMS_APP_ROOT/ovms.env" | tail -n1)"
+    previous_model_source="$(awk -F= '$1 == "AI_OVMS_MODEL_SOURCE" { print substr($0, index($0, "=") + 1) }' "$INTEL_OVMS_APP_ROOT/ovms.env" | tail -n1)"
+    previous_model_repository="$(awk -F= '$1 == "AI_OVMS_MODEL_REPOSITORY_PATH" { print substr($0, index($0, "=") + 1) }' "$INTEL_OVMS_APP_ROOT/ovms.env" | tail -n1)"
+    previous_model_root="${previous_model_repository:-${NAS_AI_MODEL_DIR:-${NAS_AI_MODEL_ROOT_HOST:-$NAS_DEFAULT_AI_MODEL_DIR}}}"
+    if [[ "$previous_model_kind" == "local" && -n "$previous_model_source" && -e "$previous_model_root/$previous_model_source" ]]; then
+      preserve_previous_model_source="1"
+    fi
+  fi
+  systemctl disable --now nas-ai-runtime.service nas-ai-runtime-watchdog.timer >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/nas-ai-runtime.service \
+    /etc/systemd/system/nas-ai-runtime-watchdog.service \
+    /etc/systemd/system/nas-ai-runtime-watchdog.timer
+  rm -rf "$INTEL_OVMS_APP_ROOT"
+  mkdir -p "$INTEL_OVMS_APP_ROOT"
+  cp -R "$APPS_DIR/intel-ovms/." "$INTEL_OVMS_APP_ROOT/"
+  sed -i "s|^AI_OVMS_INSTALL_ROOT=.*|AI_OVMS_INSTALL_ROOT=$INSTALL_ROOT/third_party/ovms|" "$INTEL_OVMS_APP_ROOT/ovms.env"
+  if [[ "$preserve_previous_model_source" == "1" ]]; then
+    log "preserving valid existing OVMS model source: $previous_model_root/$previous_model_source"
+    sed -i \
+      -e "s|^AI_OVMS_MODEL_SOURCE_KIND=.*|AI_OVMS_MODEL_SOURCE_KIND=$previous_model_kind|" \
+      -e "s|^AI_OVMS_MODEL_SOURCE=.*|AI_OVMS_MODEL_SOURCE=$previous_model_source|" \
+      -e "s|^AI_OVMS_MODEL_REPOSITORY_PATH=.*|AI_OVMS_MODEL_REPOSITORY_PATH=$previous_model_repository|" \
+      "$INTEL_OVMS_APP_ROOT/ovms.env"
+  fi
+  sed -i "s|/opt/nas-stack/apps/intel-ovms|$INTEL_OVMS_APP_ROOT|g" "$INTEL_OVMS_APP_ROOT/systemd/"*.service
+  chmod +x "$INTEL_OVMS_APP_ROOT/install-intel-ovms.sh" \
+    "$INTEL_OVMS_APP_ROOT/run-ovms.sh" "$INTEL_OVMS_APP_ROOT/wait-ovms.sh" \
+    "$INTEL_OVMS_APP_ROOT/ovms-openai-proxy.py" \
+    "$INTEL_OVMS_APP_ROOT/install-genai-npu.sh" \
+    "$INTEL_OVMS_APP_ROOT/run-genai-npu.sh" \
+    "$INTEL_OVMS_APP_ROOT/genai-npu-shim.py"
+
+  # The existing gateway/worker contract remains OpenAI /v1. The local proxy
+  # owns port 8000 and translates those requests to native OVMS /v3.
+  sed -i \
+    -e 's|^AI_LLM_RUNTIME_BACKEND=.*|AI_LLM_RUNTIME_BACKEND=intel-ovms|' \
+    -e 's|^AI_UPSTREAM_CHAT_BASE_URL=.*|AI_UPSTREAM_CHAT_BASE_URL=http://127.0.0.1:8000|' \
+    "$AI_APP_ROOT/config/runtime.env"
+
+  # Workers run on the host for this profile, so their readiness checks must
+  # use the host model repository rather than the Docker-only /models path.
+  local host_model_root="${NAS_AI_MODEL_DIR:-${NAS_AI_MODEL_ROOT_HOST:-$NAS_DEFAULT_AI_MODEL_DIR}}"
+  if grep -q '^AI_MODEL_ROOT=' "$AI_APP_ROOT/config/runtime.env"; then
+    sed -i "s|^AI_MODEL_ROOT=.*|AI_MODEL_ROOT=$host_model_root|" "$AI_APP_ROOT/config/runtime.env"
+  else
+    printf '\nAI_MODEL_ROOT=%s\n' "$host_model_root" >> "$AI_APP_ROOT/config/runtime.env"
+  fi
+
+  AI_OVMS_INSTALL_ROOT="$INSTALL_ROOT/third_party/ovms" \
+    "$INTEL_OVMS_APP_ROOT/install-intel-ovms.sh"
 }
 
 cleanup_remote_distributed_app_installers() {
@@ -3164,6 +3272,8 @@ EOF
   if install_uses_ai_docker_runtime; then
     systemctl enable nas-ai-runtime.service nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service >/dev/null 2>&1 || true
     systemctl enable nas-ai-runtime-watchdog.timer >/dev/null 2>&1 || true
+  elif install_uses_ai_ovms_runtime; then
+    systemctl enable nas-ai-ovms.service nas-ai-ovms-proxy.service nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service >/dev/null 2>&1 || true
   else
     systemctl enable nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service >/dev/null 2>&1 || true
   fi
@@ -3194,7 +3304,7 @@ install_safe_shutdown_guard() {
 Description=NAS Safe Shutdown Guard
 Documentation=man:systemd.special(7)
 DefaultDependencies=no
-After=nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-observability.service nas-audit.service nas-user.service nas-mm-docker.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service nas-infra-qdrant.service nas-infra-nats.service nas-root.service docker.service
+After=nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-observability.service nas-audit.service nas-user.service nas-mm-docker.service nas-ai-worker-gpu.service nas-ai-worker-cpu.service nas-ai-gateway.service nas-ai-runtime.service nas-ai-ovms-proxy.service nas-ai-ovms.service nas-infra-qdrant.service nas-infra-nats.service nas-root.service docker.service
 Before=shutdown.target reboot.target halt.target kexec.target
 Conflicts=shutdown.target reboot.target halt.target kexec.target
 
@@ -3244,6 +3354,9 @@ start_services() {
   systemctl start nas-agent-tools-system.service || true
   if install_uses_ai_docker_runtime; then
     systemctl restart nas-ai-runtime.service || systemctl start nas-ai-runtime.service || true
+  elif install_uses_ai_ovms_runtime; then
+    systemctl restart nas-ai-ovms.service || systemctl start nas-ai-ovms.service || true
+    systemctl restart nas-ai-ovms-proxy.service || systemctl start nas-ai-ovms-proxy.service || true
   fi
   systemctl restart nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service \
     || systemctl start nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service \
@@ -3507,7 +3620,11 @@ main() {
   install_node_latest
   ensure_docker_if_missing
   if ! install_uses_ai_docker_runtime; then
-    log "dev profile: ai runtime container disabled (docker may still be installed for other features)"
+    if install_uses_ai_ovms_runtime; then
+      log "Intel OVMS profile: llama.cpp runtime container disabled (Docker remains available for other features)"
+    else
+      log "dev profile: local AI runtime disabled (Docker may still be installed for other features)"
+    fi
   fi
   setup_npm_mirror_cn
   ensure_pm2
@@ -3536,6 +3653,7 @@ main() {
   deploy_node_apps
   deploy_nexusgen_client_web
   deploy_ai_module
+  deploy_intel_ovms_runtime
   cleanup_remote_distributed_app_installers
   install_bundled_ai_model_artifacts
   run_sqlite_db_init_before_services

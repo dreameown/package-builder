@@ -24,6 +24,8 @@ usage: $0 [options]
 
 Options:
   --profile <full|dev>          bundle profile (default: full)
+  --ai-runtime <llama-vulkan|intel-ovms>
+                                local LLM runtime (default: llama-vulkan)
   --source-profile <cn|global>  source mirror profile for package/docker builds (default: cn)
   --env-file <path>             override urls env file (default: $BUILD_DIR/urls.env)
   --clean                       clean old build artifacts before bundling (default)
@@ -47,6 +49,7 @@ Examples:
   bash prepare_bundle.sh --mm-image-download 0
   bash prepare_bundle.sh --mm-image-force-rebuild 1
   bash prepare_bundle.sh --profile dev --llm-interaction-log 1
+  bash prepare_bundle.sh --profile full --ai-runtime intel-ovms --source-profile global
 USAGE
 }
 
@@ -56,6 +59,8 @@ while [[ $# -gt 0 ]]; do
       BUNDLE_PROFILE="${2:-}"; shift 2 ;;
     --source-profile)
       SOURCE_PROFILE="${2:-}"; shift 2 ;;
+    --ai-runtime)
+      AI_RUNTIME_BACKEND="${2:-}"; shift 2 ;;
     --env-file)
       ENV_FILE="${2:-}"; shift 2 ;;
     --clean)
@@ -94,6 +99,19 @@ case "$BUNDLE_PROFILE" in
     exit 2
     ;;
 esac
+
+AI_RUNTIME_BACKEND="${AI_RUNTIME_BACKEND:-llama-vulkan}"
+case "$AI_RUNTIME_BACKEND" in
+  llama-vulkan|intel-ovms) ;;
+  *)
+    echo "[prepare] invalid --ai-runtime: $AI_RUNTIME_BACKEND (expected: llama-vulkan|intel-ovms)" >&2
+    exit 2
+    ;;
+esac
+if [[ "$BUNDLE_PROFILE" == "dev" && "$AI_RUNTIME_BACKEND" != "llama-vulkan" ]]; then
+  echo "[prepare] intel-ovms is a full local-runtime profile; use --profile full" >&2
+  exit 2
+fi
 
 # shellcheck source=scripts/source-profile.sh
 source "$BUILD_DIR/scripts/source-profile.sh"
@@ -232,7 +250,9 @@ mkdir -p "$BUILD_DIR/downloads"
 log "bundle git commit: ${PACKAGE_GIT_COMMIT}"
 log "bundle build time: ${PACKAGE_BUILD_TIME}"
 log "source profile: ${SOURCE_PROFILE}"
+log "AI runtime: ${AI_RUNTIME_BACKEND}"
 printf 'SOURCE_PROFILE=%q\n' "$SOURCE_PROFILE" > "$BUNDLE_DIR/configs/source-profile.env"
+printf 'AI_RUNTIME_BACKEND=%q\n' "$AI_RUNTIME_BACKEND" > "$BUNDLE_DIR/configs/ai-runtime.env"
 
 # Cross-compile from macOS: bundle must target Linux (never darwin).
 if [[ "$(uname -s)" == Darwin ]]; then
@@ -843,7 +863,7 @@ log "run mm config preflight checks"
 python3 "$BUILD_DIR/scripts/check_mm_config_preflight.py"
 
 log "run Docker/MM TCP contract guard"
-bash "$BUILD_DIR/scripts/check_no_docker_tcp_contracts.sh"
+NEXUSGEN_DIR="$NEXUSGEN_DIR" bash "$BUILD_DIR/scripts/check_no_docker_tcp_contracts.sh"
 
 log "run config source contract guard"
 bash "$BUILD_DIR/scripts/check_config_source_contracts.sh"
@@ -1023,21 +1043,32 @@ else
   (set -a; source "$ROOT_DIR/server-data-service/ai-system/config/runtime.env"; set +a)
   require_copy "$ROOT_DIR/server-data-service/ai-system/config/routing.json" "$BUNDLE_DIR/apps/ai-system/config/"
   require_copy "$ROOT_DIR/server-data-service/ai-system/config/runtime.env" "$BUNDLE_DIR/apps/ai-system/config/"
-  require_copy "$ROOT_DIR/server-data-service/ai-system/docker-compose.yml" "$BUNDLE_DIR/apps/ai-system/"
-  require_copy "$ROOT_DIR/server-data-service/ai-system/docker-compose.build.yml" "$BUNDLE_DIR/apps/ai-system/"
-  require_copy "$ROOT_DIR/server-data-service/ai-system/Dockerfile.llm-vulkan" "$BUNDLE_DIR/apps/ai-system/"
-  copy_local_or_download_file "llama.cpp-source.tar.gz" "${LLAMA_CPP_SOURCE_URL:-}" "$BUNDLE_DIR/apps/ai-system/llama.cpp-source.tar.gz" "${LLAMA_CPP_SOURCE_SHA256:-}"
-  if [[ ! -s "$BUNDLE_DIR/apps/ai-system/llama.cpp-source.tar.gz" ]]; then
-    echo "[prepare] required llama.cpp source archive missing: llama.cpp-source.tar.gz" >&2
-    echo "[prepare] expected local cache: $BUILD_DIR/downloads/llama.cpp-source.tar.gz" >&2
-    echo "[prepare] fix: place the archive in build_package/downloads/ or set LLAMA_CPP_SOURCE_URL in urls.env" >&2
-    exit 1
-  fi
-  require_copy "$ROOT_DIR/server-data-service/ai-system/scripts/start-ai-runtime.sh" "$BUNDLE_DIR/apps/ai-system/scripts/"
-  require_copy "$ROOT_DIR/server-data-service/ai-system/scripts/ai-runtime-watchdog.sh" "$BUNDLE_DIR/apps/ai-system/scripts/"
   require_copy "$ROOT_DIR/server-data-service/ai-system/deploy/systemd" "$BUNDLE_DIR/apps/ai-system/deploy/"
-  chmod +x "$BUNDLE_DIR/apps/ai-system/scripts/start-ai-runtime.sh" "$BUNDLE_DIR/apps/ai-system/scripts/ai-runtime-watchdog.sh"
-  validate_ai_runtime_bundle
+  if [[ "$AI_RUNTIME_BACKEND" == "llama-vulkan" ]]; then
+    require_copy "$ROOT_DIR/server-data-service/ai-system/docker-compose.yml" "$BUNDLE_DIR/apps/ai-system/"
+    require_copy "$ROOT_DIR/server-data-service/ai-system/docker-compose.build.yml" "$BUNDLE_DIR/apps/ai-system/"
+    require_copy "$ROOT_DIR/server-data-service/ai-system/Dockerfile.llm-vulkan" "$BUNDLE_DIR/apps/ai-system/"
+    copy_local_or_download_file "llama.cpp-source.tar.gz" "${LLAMA_CPP_SOURCE_URL:-}" "$BUNDLE_DIR/apps/ai-system/llama.cpp-source.tar.gz" "${LLAMA_CPP_SOURCE_SHA256:-}"
+    if [[ ! -s "$BUNDLE_DIR/apps/ai-system/llama.cpp-source.tar.gz" ]]; then
+      echo "[prepare] required llama.cpp source archive missing: llama.cpp-source.tar.gz" >&2
+      echo "[prepare] expected local cache: $BUILD_DIR/downloads/llama.cpp-source.tar.gz" >&2
+      echo "[prepare] fix: place the archive in build_package/downloads/ or set LLAMA_CPP_SOURCE_URL in urls.env" >&2
+      exit 1
+    fi
+    require_copy "$ROOT_DIR/server-data-service/ai-system/scripts/start-ai-runtime.sh" "$BUNDLE_DIR/apps/ai-system/scripts/"
+    require_copy "$ROOT_DIR/server-data-service/ai-system/scripts/ai-runtime-watchdog.sh" "$BUNDLE_DIR/apps/ai-system/scripts/"
+    chmod +x "$BUNDLE_DIR/apps/ai-system/scripts/start-ai-runtime.sh" "$BUNDLE_DIR/apps/ai-system/scripts/ai-runtime-watchdog.sh"
+    validate_ai_runtime_bundle
+  else
+    log "prepare bare-metal Intel OVMS runtime"
+    require_copy "$BUILD_DIR/intel-ovms" "$BUNDLE_DIR/apps/"
+    chmod +x "$BUNDLE_DIR/apps/intel-ovms/install-intel-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/run-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/wait-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/ovms-openai-proxy.py"
+    # NPU lightweight-chat lane (openvino_genai shim)
+    chmod +x "$BUNDLE_DIR/apps/intel-ovms/install-genai-npu.sh" "$BUNDLE_DIR/apps/intel-ovms/run-genai-npu.sh" "$BUNDLE_DIR/apps/intel-ovms/genai-npu-shim.py"
+    mkdir -p "$BUNDLE_DIR/apps/intel-ovms/artifacts"
+    copy_local_or_download_file "ovms_ubuntu24_2026.2.1_python_off.tar.gz" "${OVMS_ARCHIVE_URL:-}" "$BUNDLE_DIR/apps/intel-ovms/artifacts/ovms_ubuntu24_2026.2.1_python_off.tar.gz" "${OVMS_ARCHIVE_SHA256:-}"
+    copy_local_or_download_file "linux-npu-driver-v1.33.0-ubuntu2404.tar.gz" "${INTEL_NPU_DRIVER_ARCHIVE_URL:-}" "$BUNDLE_DIR/apps/intel-ovms/artifacts/linux-npu-driver-v1.33.0-ubuntu2404.tar.gz" "${INTEL_NPU_DRIVER_ARCHIVE_SHA256:-}"
+  fi
 fi
 
 log "prepare agent-tools-system docker runtime contract"
@@ -1072,9 +1103,12 @@ require_copy "$BUILD_DIR/scripts/stage-db-init-from-sources.py" "$BUNDLE_DIR/scr
 require_copy "$BUILD_DIR/scripts/resolve-mm-module-config.py" "$BUNDLE_DIR/scripts/resolve-mm-module-config.py"
 chmod +x "$BUNDLE_DIR/scripts/source-profile.sh"
 chmod +x "$BUNDLE_DIR/scripts/resolve-mm-module-config.py"
-python3 "$BUILD_DIR/scripts/stage-db-init-from-sources.py" "$BUILD_DIR/db-init/update-contract.json" "$ROOT_DIR" "$BUNDLE_DIR/db-init"
+python3 "$BUILD_DIR/scripts/stage-db-init-from-sources.py" \
+  "$BUILD_DIR/db-init/update-contract.json" "$ROOT_DIR" "$BUNDLE_DIR/db-init" \
+  --module-source "nexusgen-server=$NEXUSGEN_DIR/server/db-init"
 find "$BUNDLE_DIR/db-init" -type f -name '*.sh' -exec chmod +x {} \;
-python3 "$BUILD_DIR/scripts/validate-db-update-contract.py" "$BUNDLE_DIR/db-init" --repo-root "$ROOT_DIR"
+python3 "$BUILD_DIR/scripts/validate-db-update-contract.py" "$BUNDLE_DIR/db-init" \
+  --repo-root "$ROOT_DIR" --nexusgen-server-src "$NEXUSGEN_DIR/server/src"
 require_copy "$BUNDLE_DIR/db-init/update-contract.json" "$BUNDLE_DIR/configs/db-update-contract.json"
 
 # Copy nas-mm-gateway and mm modules as Docker build contexts. Runtime is
@@ -1329,9 +1363,17 @@ EOF
 # Final cleanup in bundle dir.
 prune_bundle_generated_artifacts "$BUNDLE_DIR"
 
-# Archive with excludes (GNU tar and bsdtar compatible).
-tar -C "$OUT_DIR" -czf "$OUT_DIR/${BUNDLE_NAME}.tar.gz" \
-  --exclude='.DS_Store' \
-  --exclude='._*' \
-  "$BUNDLE_NAME"
+# Archive with excludes (GNU tar and bsdtar compatible). On macOS, suppress
+# extended attributes so Linux extraction does not emit LIBARCHIVE.xattr noise.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  tar --no-xattrs -C "$OUT_DIR" -czf "$OUT_DIR/${BUNDLE_NAME}.tar.gz" \
+    --exclude='.DS_Store' \
+    --exclude='._*' \
+    "$BUNDLE_NAME"
+else
+  tar -C "$OUT_DIR" -czf "$OUT_DIR/${BUNDLE_NAME}.tar.gz" \
+    --exclude='.DS_Store' \
+    --exclude='._*' \
+    "$BUNDLE_NAME"
+fi
 log "bundle ready: $OUT_DIR/${BUNDLE_NAME}.tar.gz"

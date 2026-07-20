@@ -1,0 +1,17 @@
+[Unit]
+Description=NAS OpenAI /v1 to OVMS /v3 loopback proxy
+After=nas-ai-ovms.service
+Requires=nas-ai-ovms.service
+Before=nas-ai-gateway.service nas-ai-worker-cpu.service nas-ai-worker-gpu.service
+
+[Service]
+Type=simple
+EnvironmentFile=/opt/nas-stack/apps/intel-ovms/ovms.env
+ExecStartPre=/opt/nas-stack/apps/intel-ovms/wait-ovms.sh
+ExecStart=/usr/bin/python3 /opt/nas-stack/apps/intel-ovms/ovms-openai-proxy.py --listen 127.0.0.1:${AI_OVMS_PROXY_PORT} --upstream http://127.0.0.1:${AI_OVMS_PORT} --model ${AI_OVMS_MODEL_NAME}
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
