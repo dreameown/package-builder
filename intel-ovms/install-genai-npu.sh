@@ -11,6 +11,12 @@ set -euo pipefail
 
 APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
+if [[ -f "$APP_ROOT/nas-path-defaults.sh" ]]; then
+  source "$APP_ROOT/nas-path-defaults.sh"
+elif [[ -f "$APP_ROOT/../scripts/nas-path-defaults.sh" ]]; then
+  source "$APP_ROOT/../scripts/nas-path-defaults.sh"
+fi
+# shellcheck source=/dev/null
 [[ -f /etc/nas/nas.env ]] && source /etc/nas/nas.env
 # shellcheck source=/dev/null
 source "$APP_ROOT/ovms.env"
@@ -36,8 +42,9 @@ log "installing runtime deps (openvino-genai + transformers)"
 # Verify the model IR is present (do not export here — that is a model-payload step).
 model_dir="${AI_GENAI_NPU_MODEL_DIR:-}"
 if [[ -z "$model_dir" ]]; then
-  model_root="${NAS_AI_MODEL_DIR:-${NAS_AI_MODEL_ROOT_HOST:-}}"
-  model_dir="${model_root:-/opt/nas/system/nas-ai/models}/${AI_GENAI_NPU_SERVED_MODEL:-private/llm-lite}"
+  model_root="${NAS_AI_MODEL_DIR:-${NAS_AI_MODEL_ROOT_HOST:-${NAS_DEFAULT_AI_MODEL_DIR:-}}}"
+  [[ -n "$model_root" ]] || die "NAS_AI_MODEL_DIR must be set by nas-config or nas-path-defaults.sh, or provide AI_GENAI_NPU_MODEL_DIR"
+  model_dir="$model_root/${AI_GENAI_NPU_SERVED_MODEL:-private/llm-lite}"
 fi
 
 systemctl daemon-reload
