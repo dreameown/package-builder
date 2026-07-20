@@ -26,6 +26,8 @@ RECOVERY_GIB=4
 SYSTEM_GIB=32
 MODEL_GIB=80
 PERSIST_GIB=16
+STATE_GIB=64
+STATE_ZFS_ENABLED=0
 METADATA_MIB=512
 DATA_FSTYPE="ext4"
 DRY_RUN=0
@@ -56,6 +58,8 @@ Options:
   --system-gib <GiB>           Size for each system slot (default: 32).
   --model-gib <GiB>            Model partition size (default: 80).
   --persist-gib <GiB>          Persist partition size (default: 16).
+  --state-gib <GiB>            ZFS state partition size for /var/lib/nas (default: 64).
+  --enable-state-zfs           Create nasstate ZFS pool on the reserved state partition.
   --metadata-mib <MiB>         Metadata partition size (default: 512).
   --data-fstype <ext4|xfs>     Data filesystem type (default: ext4).
   --payload-root <path>        ISO payload root (default: /payload).
@@ -79,6 +83,8 @@ while [[ $# -gt 0 ]]; do
     --system-gib) SYSTEM_GIB="${2:-}"; shift 2 ;;
     --model-gib) MODEL_GIB="${2:-}"; shift 2 ;;
     --persist-gib) PERSIST_GIB="${2:-}"; shift 2 ;;
+    --state-gib) STATE_GIB="${2:-}"; shift 2 ;;
+    --enable-state-zfs) STATE_ZFS_ENABLED=1; shift ;;
     --metadata-mib) METADATA_MIB="${2:-}"; shift 2 ;;
     --data-fstype) DATA_FSTYPE="${2:-}"; shift 2 ;;
     --payload-root)
@@ -185,6 +191,38 @@ append_fstab() {
   printf 'UUID=%s %s %s %s 0 2\n' "$uuid" "$mountpoint" "$fstype" "$options" >> "$root/etc/fstab"
 }
 
+create_state_zfs_pool() {
+  local root="$1"
+  local dev="$2"
+  local pool="${NAS_DEFAULT_STATE_ZFS_POOL_NAME:-nasstate}"
+  mkdir -p "$root/var/lib/nas" "$root/etc/zfs"
+  if zpool list -H -o name "$pool" >/dev/null 2>&1; then
+    die "state ZFS pool already exists in installer environment: $pool"
+  fi
+  log "creating state ZFS pool ${pool} on ${dev} -> /var/lib/nas"
+  zpool create -f \
+    -R "$root" \
+    -o ashift=12 \
+    -o cachefile="$root/etc/zfs/zpool.cache" \
+    -O mountpoint=/var/lib/nas \
+    -O compression=lz4 \
+    -O atime=off \
+    -O xattr=sa \
+    -O acltype=posixacl \
+    "$pool" "$dev"
+  zpool set autotrim=on "$pool" >/dev/null 2>&1 || true
+  mkdir -p "$root/var/lib/nas"/{db,identity,mm-index,text-index,memory-index,workspaces,apps,app-installers,edge-proxy.d}
+}
+
+export_state_zfs_pool() {
+  [[ "$STATE_ZFS_ENABLED" -eq 1 ]] || return 0
+  local pool="${NAS_DEFAULT_STATE_ZFS_POOL_NAME:-nasstate}"
+  if zpool list -H -o name "$pool" >/dev/null 2>&1; then
+    log "exporting state ZFS pool ${pool}"
+    zpool export "$pool"
+  fi
+}
+
 write_install_state() {
   local state="$1"
   local detail_code="${2:-0}"
@@ -199,6 +237,10 @@ write_install_state() {
   "system_a_label": "NAS_SYSTEM_A",
   "system_b_label": "NAS_SYSTEM_B",
   "model_mount": "$NAS_DEFAULT_AI_MODEL_DIR",
+  "state_mount": "/var/lib/nas",
+  "state_zfs_enabled": ${STATE_ZFS_ENABLED},
+  "state_pool": "$NAS_DEFAULT_STATE_ZFS_POOL_NAME",
+  "state_role": 2,
   "data_mount": "$NAS_DEFAULT_WEED_MOUNT_HOST",
   "data_role": 1,
   "seaweedfs_root": "$NAS_DEFAULT_SEAWEEDFS_ROOT",
@@ -294,6 +336,10 @@ require_root
 for cmd in awk blkid find mount partprobe sgdisk tar umount; do
   require_cmd "$cmd"
 done
+if [[ "$STATE_ZFS_ENABLED" -eq 1 ]]; then
+  require_cmd zfs
+  require_cmd zpool
+fi
 require_cmd mkfs.vfat
 require_cmd mkfs.ext4
 if [[ "$DATA_FSTYPE" == "xfs" ]]; then
@@ -313,7 +359,7 @@ verify_payload_file "$BUNDLE_ARCHIVE" "$BUNDLE_SHA"
 verify_payload_file "$MODEL_SHA_MANIFEST" "$MODEL_MANIFEST_SHA"
 
 log "disk: $DISK"
-log "layout: EFI=${EFI_MIB}MiB RECOVERY=${RECOVERY_GIB}GiB SYSTEM=${SYSTEM_GIB}GiB MODEL=${MODEL_GIB}GiB PERSIST=${PERSIST_GIB}GiB METADATA=${METADATA_MIB}MiB DATA=remaining"
+log "layout: EFI=${EFI_MIB}MiB RECOVERY=${RECOVERY_GIB}GiB SYSTEM=${SYSTEM_GIB}GiB MODEL=${MODEL_GIB}GiB PERSIST=${PERSIST_GIB}GiB STATE=${STATE_GIB}GiB STATE_ZFS=${STATE_ZFS_ENABLED} METADATA=${METADATA_MIB}MiB DATA=remaining"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
@@ -329,6 +375,7 @@ p5="$(part_path "$DISK" 5)"
 p6="$(part_path "$DISK" 6)"
 p7="$(part_path "$DISK" 7)"
 p8="$(part_path "$DISK" 8)"
+p9="$(part_path "$DISK" 9)"
 
 log "unmounting existing mountpoints on target disk"
 while IFS= read -r mp; do
@@ -345,14 +392,15 @@ sgdisk \
   -n "4:0:+${SYSTEM_GIB}GiB"       -t "4:8300" -c "4:NAS_SYSTEM_B" \
   -n "5:0:+${MODEL_GIB}GiB"        -t "5:8300" -c "5:NAS_MODEL" \
   -n "6:0:+${PERSIST_GIB}GiB"      -t "6:8300" -c "6:NAS_PERSIST" \
+  -n "7:0:+${STATE_GIB}GiB"        -t "7:BF01" -c "7:nexusgen-state" \
   -n "8:-${METADATA_MIB}MiB:0"     -t "8:8300" -c "8:NAS_METADATA" \
-  -n "7:0:0"                       -t "7:8300" -c "7:NAS_DATA" \
+  -n "9:0:0"                       -t "9:8300" -c "9:NAS_DATA" \
   "$DISK"
 partprobe "$DISK" || true
 sleep 1
 write_install_state "$INSTALL_STATE_PARTITIONED"
 
-for p in "$p1" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7" "$p8"; do
+for p in "$p1" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7" "$p8" "$p9"; do
   [[ -b "$p" ]] || die "partition not found after partitioning: $p"
 done
 
@@ -364,16 +412,16 @@ mkfs.ext4 -F -L NAS_SYSTEM_B "$p4"
 mkfs.ext4 -F -L NAS_MODEL "$p5"
 mkfs.ext4 -F -L NAS_PERSIST "$p6"
 if [[ "$DATA_FSTYPE" == "ext4" ]]; then
-  mkfs.ext4 -F -L NAS_DATA "$p7"
+  mkfs.ext4 -F -L NAS_DATA "$p9"
 else
-  mkfs.xfs -f -L NAS_DATA "$p7"
+  mkfs.xfs -f -L NAS_DATA "$p9"
 fi
 mkfs.ext4 -F -L NAS_METADATA "$p8"
 write_install_state "$INSTALL_STATE_FORMATTED"
 
 rm -rf "$MOUNT_ROOT"
 mkdir -p "$MOUNT_ROOT"/{system_a,system_b,recovery,model,persist,data,metadata}
-trap 'umount -R "$MOUNT_ROOT" >/dev/null 2>&1 || true' EXIT
+trap 'export_state_zfs_pool >/dev/null 2>&1 || true; umount -R "$MOUNT_ROOT" >/dev/null 2>&1 || true' EXIT
 
 mount_partition "$p3" "$MOUNT_ROOT/system_a"
 mkdir -p "$MOUNT_ROOT/system_a/boot/efi"
@@ -382,7 +430,7 @@ mount_partition "$p2" "$MOUNT_ROOT/recovery"
 mount_partition "$p4" "$MOUNT_ROOT/system_b"
 mount_partition "$p5" "$MOUNT_ROOT/model"
 mount_partition "$p6" "$MOUNT_ROOT/persist"
-mount_partition "$p7" "$MOUNT_ROOT/data"
+mount_partition "$p9" "$MOUNT_ROOT/data"
 mount_partition "$p8" "$MOUNT_ROOT/metadata"
 
 log "installing rootfs into system A"
@@ -395,6 +443,12 @@ mkdir -p \
   "$(nas_default_path_under_root "$MOUNT_ROOT/system_a" "$NAS_DEFAULT_AI_WORKSPACE_ROOT")" \
   "$(nas_default_path_under_root "$MOUNT_ROOT/system_a" "$NAS_DEFAULT_AI_MODEL_DIR")"
 write_install_state "$INSTALL_STATE_ROOTFS_INSTALLED"
+
+if [[ "$STATE_ZFS_ENABLED" -eq 1 ]]; then
+  create_state_zfs_pool "$MOUNT_ROOT/system_a" "$p7"
+else
+  mkdir -p "$MOUNT_ROOT/system_a/var/lib/nas"/{db,identity,mm-index,text-index,memory-index,workspaces,apps,app-installers,edge-proxy.d}
+fi
 
 log "preparing data root for user-initialized SeaweedFS"
 data_dirs=(
@@ -430,7 +484,7 @@ mkdir -p \
   "$MOUNT_ROOT/persist/docker" \
   "$MOUNT_ROOT/persist/nas-init"
 
-write_nas_env_for_iso "$MOUNT_ROOT/system_a"
+NAS_DEFAULT_STATE_ZFS_ENABLED="$STATE_ZFS_ENABLED" write_nas_env_for_iso "$MOUNT_ROOT/system_a"
 cp "$MOUNT_ROOT/system_a/etc/nas/nas.env" "$MOUNT_ROOT/persist/nas/etc/nas.env"
 
 log "writing fstab"
@@ -440,11 +494,13 @@ EOF
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p1")" /boot/efi vfat "umask=0077"
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p2")" /recovery ext4 "defaults,noatime"
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p6")" /persist ext4 "defaults,noatime"
-append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p7")" "$NAS_DEFAULT_WEED_MOUNT_HOST" "$DATA_FSTYPE" "defaults,noatime"
+append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p9")" "$NAS_DEFAULT_WEED_MOUNT_HOST" "$DATA_FSTYPE" "defaults,noatime"
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p5")" "$NAS_DEFAULT_AI_MODEL_DIR" ext4 "defaults,noatime,ro"
 append_fstab "$MOUNT_ROOT/system_a" "$(uuid_of "$p8")" /metadata ext4 "defaults,noatime"
 printf '/persist/nas/etc /etc/nas none bind 0 0\n' >> "$MOUNT_ROOT/system_a/etc/fstab"
-printf '/persist/nas/var-lib /var/lib/nas none bind 0 0\n' >> "$MOUNT_ROOT/system_a/etc/fstab"
+if [[ "$STATE_ZFS_ENABLED" -ne 1 ]]; then
+  printf '/persist/nas/var-lib /var/lib/nas none bind 0 0\n' >> "$MOUNT_ROOT/system_a/etc/fstab"
+fi
 printf '/persist/secret /secret none bind 0 0\n' >> "$MOUNT_ROOT/system_a/etc/fstab"
 
 if [[ "$INSTALL_BUNDLE_SERVICE" -eq 1 ]]; then
@@ -463,6 +519,8 @@ log "writing install metadata"
 write_install_state "$INSTALL_STATE_COMPLETE"
 cp "$SYSTEM_MANIFEST" "$MOUNT_ROOT/metadata/system-manifest.json"
 cp "$MODEL_SHA_MANIFEST" "$MOUNT_ROOT/metadata/model-files.sha256"
+
+export_state_zfs_pool
 
 log "installation complete"
 log "target root: $MOUNT_ROOT/system_a"

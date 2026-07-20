@@ -346,6 +346,7 @@ NAS_RUN_DIR=/run/nas
 NAS_IDENTITY_ROOT=/var/lib/nas/identity
 NAS_INIT_ROOT=/var/lib/nas-init
 NAS_INSTALL_ROOT=/opt/nas-stack
+NAS_STATE_ZFS_ENABLED=0
 EOF
   fi
 
@@ -430,6 +431,7 @@ EOF
   set_env_key NAS_IDENTITY_ROOT /var/lib/nas/identity
   set_env_key NAS_INIT_ROOT /var/lib/nas-init
   set_env_key NAS_INSTALL_ROOT "${INSTALL_ROOT:-/opt/nas-stack}"
+  set_env_key_if_missing NAS_STATE_ZFS_ENABLED 0
   set_env_key NAS_WEB_STATIC_ROOT "$WEB_STATIC_ROOT"
   set_env_key NAS_NEXUSGEN_EDGE_PORT_WEB "${NAS_NEXUSGEN_EDGE_PORT_WEB:-3000}"
   set_env_key NAS_WEBDAV_ADDR "${NAS_WEBDAV_ADDR:-:58080}"

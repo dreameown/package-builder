@@ -89,11 +89,15 @@ args=(
   --system-gib "${SYSTEM_GIB:-32}"
   --model-gib "${MODEL_GIB:-80}"
   --persist-gib "${PERSIST_GIB:-16}"
+  --state-gib "${STATE_GIB:-64}"
   --metadata-mib "${METADATA_MIB:-512}"
   --data-fstype "${DATA_FSTYPE:-ext4}"
   --bootloader-id "${BOOTLOADER_ID:-TURN}"
   --yes
 )
+if [[ "${STATE_ZFS_ENABLED:-0}" == "1" ]]; then
+  args+=(--enable-state-zfs)
+fi
 if [[ "${SKIP_BOOTLOADER:-0}" == "1" ]]; then
   args+=(--skip-bootloader)
 fi

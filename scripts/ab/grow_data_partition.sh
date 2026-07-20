@@ -9,7 +9,7 @@ usage() {
   cat <<USAGE
 usage: $0 --disk <device> [options]
 
-Expands the DATA partition (partition 4) to fill remaining disk space and grows filesystem.
+Expands the DATA partition (partition 5) to fill remaining disk space and grows filesystem.
 This supports ext4 and xfs on the DATA partition.
 
 Options:
@@ -50,27 +50,27 @@ if [[ "$DRY_RUN" != "1" ]]; then
   confirm_dangerous "about to grow DATA partition on $DISK"
 fi
 
-p4="$(dev_part "$DISK" 4)"
-blockdev_exists "$p4" || die "DATA partition not found: $p4"
+p5="$(dev_part "$DISK" 5)"
+blockdev_exists "$p5" || die "DATA partition not found: $p5"
 
-fst="$(fstype_of "$p4")"
-[[ -n "$fst" ]] || die "cannot detect filesystem type on $p4"
+fst="$(fstype_of "$p5")"
+[[ -n "$fst" ]] || die "cannot detect filesystem type on $p5"
 
-log "DATA partition: $p4 (fstype=$fst)"
+log "DATA partition: $p5 (fstype=$fst)"
 
 if [[ "$DRY_RUN" == "1" ]]; then
-  log "[dry-run] would resize partition 4 and grow filesystem ($fst)"
+  log "[dry-run] would resize partition 5 and grow filesystem ($fst)"
   exit 0
 fi
 
 if command -v growpart >/dev/null 2>&1; then
   log "growing partition with growpart"
-  growpart "$DISK" 4
+  growpart "$DISK" 5
 else
   warn "growpart not available; attempting sgdisk recovery + resize (best-effort)"
   # -e: relocate backup GPT table to end of disk
   sgdisk -e "$DISK" || true
-  # Resize partition 4 to end: sgdisk -d 4 -n 4:start:0 requires knowing start.
+  # Resize partition 5 to end: sgdisk -d 5 -n 5:start:0 requires knowing start.
   # We avoid destructive edits; user should install cloud-guest-utils (growpart) if this fails.
   die "install growpart (cloud-guest-utils) for safe online resize"
 fi
@@ -86,7 +86,7 @@ case "$fst" in
   ext4)
     require_cmd resize2fs
     log "growing ext4 filesystem"
-    resize2fs "$p4"
+    resize2fs "$p5"
     ;;
   xfs)
     require_cmd xfs_growfs
@@ -94,7 +94,7 @@ case "$fst" in
       log "growing xfs filesystem on mountpoint $MP"
       xfs_growfs "$MP"
     else
-      die "xfs must be mounted to grow; mount $p4 to $MP then rerun"
+      die "xfs must be mounted to grow; mount $p5 to $MP then rerun"
     fi
     ;;
   *)

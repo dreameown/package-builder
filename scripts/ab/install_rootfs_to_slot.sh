@@ -13,7 +13,7 @@ Installs an OS root filesystem tarball into the selected slot partition.
 
 Assumptions:
   - Disk already partitioned by partition_ab_disk.sh:
-      p1=EFI, p2=ROOT_A, p3=ROOT_B, p4=DATA
+      p1=EFI, p2=ROOT_A, p3=ROOT_B, p4=STATE_ZFS, p5=DATA
   - Rootfs tarball contains a complete Linux rootfs (/, /etc, /usr, /boot, ...)
   - Slot filesystem is ext4
 

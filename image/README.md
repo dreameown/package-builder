@@ -110,8 +110,9 @@ sudo /opt/turn-installer/turn-install-disk.sh --disk /dev/nvme0n1
 4 NAS_SYSTEM_B  ext4   inactive A/B slot
 5 NAS_MODEL     ext4   NAS_AI_MODEL_DIR
 6 NAS_PERSIST   ext4   /persist
-7 NAS_DATA      ext4   /data/tank    reserved for user-initialized SeaweedFS data
+7 nexusgen-state       reserved     optional nasstate pool for index/db/app state
 8 NAS_METADATA  ext4   /metadata
+9 NAS_DATA      ext4   /data/tank    reserved for user-initialized SeaweedFS data
 ```
 
 `NAS_DATA` is intentionally kept as the large user-data root. The installer only
