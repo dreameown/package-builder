@@ -1,0 +1,19 @@
+[Unit]
+Description=NAS OpenVINO-GenAI NPU shim (lightweight chat lane, private/llm-lite)
+After=network-online.target
+Wants=network-online.target
+Before=nas-ai-worker-npu.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/nas/nas.env
+EnvironmentFile=/opt/nas-stack/apps/intel-ovms/ovms.env
+ExecStart=/opt/nas-stack/apps/intel-ovms/run-genai-npu.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=0
+# NPU device access (/dev/accel/accel0 is root:render)
+SupplementaryGroups=render
+
+[Install]
+WantedBy=multi-user.target

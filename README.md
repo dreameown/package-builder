@@ -18,6 +18,7 @@
 - `urls.example.env`：第三方软件下载地址模板（可手填）
 - `prepare_bundle.sh`：开发机执行，生成离线包
 - `install.sh`：目标机执行，完成安装和启动
+- `intel-ovms/`：Panther Lake 的 OVMS GPU/NPU 部署资产
 
 ## 1) 开发机准备
 ```bash
@@ -95,6 +96,49 @@ bash prepare_latest_bundle.sh --profile full
 ```bash
 bash prepare_bundle.sh --source-profile global
 ```
+
+### Intel Panther Lake（OVMS + NPU driver）
+
+默认包仍使用 llama.cpp Vulkan。Panther Lake 主机请明确选择 Intel
+runtime；这会打包 OVMS `python_off`、配置 Intel `noble unified` GPU
+userland 的严格 APT pin，并把 NPU driver 包一起带入离线包：
+
+```bash
+# urls.env must set INTEL_NPU_DRIVER_ARCHIVE_URL, or pre-stage the archive.
+bash prepare_bundle.sh --profile full --ai-runtime intel-ovms --source-profile global
+```
+
+先把下列文件放到 `downloads/` 可完全避免打包机联网：
+
+```text
+ovms_ubuntu24_2026.2.1_python_off.tar.gz
+linux-npu-driver-v1.33.0-ubuntu2404.tar.gz
+```
+
+`INTEL_NPU_DRIVER_ARCHIVE_URL` 必须是 Intel Linux NPU Driver **v1.33.0**
+的 Ubuntu 24.04 tarball 完整地址（release 资产名称带 CI build id，因此
+不在仓库中伪造一个不稳定的默认 URL）。目标设备安装时会安装其中的
+`intel-fw-npu`、`intel-driver-compiler-npu` 和 `intel-level-zero-npu`。
+
+把官方 GPU continuous-batching IR
+`OpenVINO/Qwen3.6-35B-A3B-int4-ov` 放到 ISO/模型 payload 的：
+
+```text
+private/llm-main/ovms-qwen36/
+```
+
+该路径相对 `NAS_AI_MODEL_DIR`。安装后，`nas-ai-ovms.service` 在 8001
+提供 OVMS `/v3`，而 `nas-ai-ovms-proxy.service` 保持原有 8000 `/v1`
+OpenAI 接口，故 gateway/worker 不需要改协议。
+
+升级安装会保留旧版 `ovms.env` 中仍然存在且有效的本地模型路径，因此已
+验证设备不会因为新的默认目录约定而丢失其 OVMS 模型定位。
+
+NPU driver 会被启用并校验 `/dev/accel/accel0`；35B Qwen 继续由 iGPU
+服务。若要为 NPU 增加小型常驻模型，应使用 OpenVINO GenAI shim 和
+**stateful、symmetric INT4** 的独立 IR，不能复用 Qwen GPU 的
+continuous-batching IR。OVMS 2026.2.1 的 NPU LLM HTTP 路径没有被用于
+该部署。
 
 `global` 包会生成 `nas_offline_bundle_global_*`，并在包内写入 `configs/source-profile.env`，目标机直接运行 `scripts/install.sh` 也会沿用官方源；安装时仍可用 `sudo bash install.sh --source-profile cn|global` 覆盖。
 

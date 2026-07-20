@@ -153,6 +153,7 @@ if scan_regex 'NAS_DOCKER_REGISTRY_ORIGIN_IP|managed docker registry origin|conf
   "$ROOT_DIR/build_package" \
   --glob '!build_package/output/**' \
   --glob '!build_package/scripts/check_config_source_contracts.sh' \
+  --glob '!**/check_config_source_contracts.sh' \
   --glob '!scripts/check_config_source_contracts.sh'; then
   fail "installer must not rewrite host resolution for Docker registry access"
 fi
