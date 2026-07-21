@@ -25,7 +25,13 @@ The proxy runs `warmup-ovms.sh` after each start. The script sends a minimal
 non-streaming chat request so the first user request does not pay the model
 page-in cost. Warm-up failure is logged but does not prevent AI services from
 starting. `ovms.env` controls the warm-up retries/timeouts and also supplies
-the longer worker, gateway, and NexusGen request timeouts used by the installer.
+the longer request timeouts used by the installer. The OVMS profile keeps them
+ordered from the inner call to the outer caller: upstream 240s, worker task
+270s, gateway 300s, and NexusGen/OpenClaw 330s. The GPU worker remains
+single-concurrency, and the Gateway admits one chat request at a time, to
+protect shared iGPU memory during long-context requests.
+NATS retries a transient failure at most once, and OpenClaw bounds cumulative
+tool-result context to 24,000 characters per model call.
 
 The installed NPU driver is intentionally not routed through OVMS for LLM
 generation. OVMS 2026.2.1's NPU `HttpLLMCalculator` is unreliable for this

@@ -2234,17 +2234,25 @@ deploy_intel_ovms_runtime() {
     "$AI_APP_ROOT/config/runtime.env"
 
   # 集成 GPU 与系统共享内存，OVMS 使用单并发以避免长上下文同时扩张 KV cache。
-  # OVMS 首次换入内存可能超过 worker 默认的 90 秒；同时放宽网关和业务端超时。
+  # 超时从内到外递增：OVMS 上游 < worker 任务 < gateway < Nexus/OpenClaw。
   # shellcheck source=/dev/null
   source "$INTEL_OVMS_APP_ROOT/ovms.env"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_WORKER_GPU_CONCURRENCY \
     "${AI_OVMS_WORKER_GPU_CONCURRENCY:-1}"
+  set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_GATEWAY_CHAT_MAX_INFLIGHT \
+    "${AI_OVMS_GATEWAY_CHAT_MAX_INFLIGHT:-1}"
+  set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_UPSTREAM_CHAT_TIMEOUT_S \
+    "${AI_OVMS_UPSTREAM_CHAT_TIMEOUT_S:-240}"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_WORKER_TASK_TIMEOUT_S \
-    "${AI_OVMS_WORKER_TASK_TIMEOUT_S:-180}"
+    "${AI_OVMS_WORKER_TASK_TIMEOUT_S:-270}"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_GATEWAY_REQUEST_TIMEOUT_S \
-    "${AI_OVMS_GATEWAY_REQUEST_TIMEOUT_S:-180}"
+    "${AI_OVMS_GATEWAY_REQUEST_TIMEOUT_S:-300}"
+  set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_NATS_MAX_DELIVER \
+    "${AI_OVMS_NATS_MAX_DELIVER:-2}"
   set_config_env_key /etc/nas/nas.env LOCAL_CHAT_TIMEOUT_MS \
-    "${AI_OVMS_LOCAL_CHAT_TIMEOUT_MS:-200000}"
+    "${AI_OVMS_LOCAL_CHAT_TIMEOUT_MS:-330000}"
+  set_config_env_key /etc/nas/nas.env AI_OPENCLAW_TOOL_RESULT_CONTEXT_MAX_CHARS \
+    "${AI_OVMS_OPENCLAW_TOOL_RESULT_CONTEXT_MAX_CHARS:-24000}"
 
   # Workers run on the host for this profile, so their readiness checks must
   # use the host model repository rather than the Docker-only /models path.
