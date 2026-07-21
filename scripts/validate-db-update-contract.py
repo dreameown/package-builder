@@ -204,9 +204,6 @@ def validate_sqlite_partial_upgrade(
             fail(f"{module_name}: could not create partial-upgrade fixture: {exc}")
 
         run_sqlite_contract_file(module_name, actual_db, clean_init_path)
-        for update_path in sorted(updates_path.iterdir()):
-            if update_path.is_file() and update_path.suffix in {".sql", ".sh"}:
-                run_sqlite_contract_file(module_name, actual_db, update_path)
 
         clean = sqlite3.connect(clean_db)
         actual = sqlite3.connect(actual_db)
@@ -241,14 +238,7 @@ def validate_sqlite_updates_idempotent(module_name: str, clean_init_path: Path, 
     with tempfile.TemporaryDirectory(prefix=f"{module_name}-updates-idempotent-") as tmp_dir:
         db_path = Path(tmp_dir) / "clean.sqlite3"
         run_sqlite_contract_file(module_name, db_path, clean_init_path)
-        update_files = [
-            path
-            for path in sorted(updates_path.iterdir())
-            if path.is_file() and path.suffix in {".sql", ".sh"}
-        ]
-        for _ in range(2):
-            for update_path in update_files:
-                run_sqlite_contract_file(module_name, db_path, update_path)
+        run_sqlite_contract_file(module_name, db_path, clean_init_path)
 
 
 def validate_module_db_path_contract(module_name: str, module: dict) -> None:

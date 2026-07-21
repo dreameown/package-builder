@@ -1081,6 +1081,15 @@ if [[ -d "$NEXUSGEN_DIR/agent-tools-system" ]]; then
   require_copy "$NEXUSGEN_DIR/agent-tools-system/package.json" "$BUNDLE_DIR/apps/agent-tools-system/"
   require_copy "$NEXUSGEN_DIR/agent-tools-system/package-lock.json" "$BUNDLE_DIR/apps/agent-tools-system/"
   require_copy "$NEXUSGEN_DIR/agent-tools-system/dist" "$BUNDLE_DIR/apps/agent-tools-system/"
+  log "package agent-tools-system docker image"
+  mkdir -p "$BUNDLE_DIR/apps/agent-tools-system/images"
+  docker buildx build \
+    --platform linux/amd64 \
+    --build-arg "BASE_IMAGE=${AGENT_TOOLS_SYSTEM_BASE_IMAGE:-node:20-bookworm-slim}" \
+    --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-}" \
+    -t nexusgen/agent-tools-system:latest \
+    --output "type=docker,dest=$BUNDLE_DIR/apps/agent-tools-system/images/agent-tools-system_linux_amd64.tar" \
+    "$BUNDLE_DIR/apps/agent-tools-system"
 else
   warn "agent-tools-system source missing under $NEXUSGEN_DIR; agent-tools-system docker image cannot be built from bundle"
 fi

@@ -1400,6 +1400,21 @@ install_base_dependencies() {
 }
 
 install_jellyfin_ffmpeg() {
+  if [[ "$INSTALL_PROFILE" == "dev" ]]; then
+    if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+      local ffmpeg_bin ffprobe_bin
+      ffmpeg_bin="$(command -v ffmpeg)"
+      ffprobe_bin="$(command -v ffprobe)"
+      install -d -m 0755 /usr/lib/jellyfin-ffmpeg
+      ln -sfn "$ffmpeg_bin" /usr/lib/jellyfin-ffmpeg/ffmpeg
+      ln -sfn "$ffprobe_bin" /usr/lib/jellyfin-ffmpeg/ffprobe
+      log "dev profile: registered system ffmpeg at /usr/lib/jellyfin-ffmpeg"
+      return 0
+    fi
+    echo "[install] dev profile requires system ffmpeg/ffprobe" >&2
+    exit 1
+  fi
+
   if [[ -x /usr/lib/jellyfin-ffmpeg/ffmpeg && -x /usr/lib/jellyfin-ffmpeg/ffprobe ]]; then
     log "jellyfin ffmpeg already installed"
     return 0
@@ -1965,7 +1980,8 @@ install_bundled_ai_model_artifacts() {
 
 install_agent_tools_system_once() {
   local src="$APPS_DIR/agent-tools-system"
-  local agent_tools_base_image="${AGENT_TOOLS_SYSTEM_BASE_IMAGE:-node:20-bookworm-slim}"
+  local image="nexusgen/agent-tools-system:latest"
+  local images_dir="$src/images"
   if [[ ! -d "$src" ]]; then
     echo "[install][error] agent-tools-system bundle dir missing: $src" >&2
     exit 1
@@ -1982,6 +1998,20 @@ AGENT_TOOLS_SOCKET_PATH=${AGENT_TOOLS_SOCKET_PATH:-${NAS_RUN_DIR:-/run/nas}/agen
 AGENT_TOOLS_HOME=${AGENT_TOOLS_HOME:-$NAS_DEFAULT_AGENT_TOOLS_HOME}
 NEXUSGEN_FILE_GATEWAY_BASE_URL=${NEXUSGEN_FILE_GATEWAY_BASE_URL:-http+unix://${NAS_RUN_DIR:-/run/nas}/file-gateway.sock:/api/fs}
 EOF
+
+  if [[ ! -d "$images_dir" ]] || ! compgen -G "$images_dir/*.tar" >/dev/null; then
+    echo "[install][error] agent-tools-system image archive missing under $images_dir; rebuild installer package" >&2
+    exit 1
+  fi
+  local agent_tools_image_tar
+  for agent_tools_image_tar in "$images_dir"/*.tar; do
+    log "loading agent-tools-system image: $agent_tools_image_tar"
+    docker load -i "$agent_tools_image_tar"
+  done
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "[install][error] agent-tools-system image not available after docker load: $image" >&2
+    exit 1
+  fi
 
   cat > /etc/systemd/system/nas-agent-tools-system.service <<EOF
 [Unit]
@@ -2003,11 +2033,6 @@ TimeoutStopSec=45
 WantedBy=multi-user.target
 EOF
 
-  ensure_docker_image_available_with_fallback "$agent_tools_base_image" || {
-    echo "[install][error] agent-tools base image unavailable: ${agent_tools_base_image}" >&2
-    exit 1
-  }
-  ( cd "$AGENT_TOOLS_APP_ROOT" && docker build --build-arg "BASE_IMAGE=$agent_tools_base_image" -t nexusgen/agent-tools-system:latest . )
   systemctl daemon-reload
   systemctl enable nas-agent-tools-system.service
 }
@@ -2404,21 +2429,6 @@ verify_or_recover_nas_mm_docker_stack() {
   return 1
 }
 
-repair_memory_index_schema_after_mm_deploy() {
-  local repair_script="$BUNDLE_ROOT/scripts/repair-memory-index-schema.sh"
-  local db_path="${MEMORY_INDEX_DB_PATH:-/var/lib/nas/memory-index/memory-index.db}"
-  if [[ ! -f "$repair_script" ]]; then
-    warn "memory-index schema repair script missing; skip"
-    return 0
-  fi
-  if [[ ! -f "$db_path" ]]; then
-    log "memory-index database not found; skip schema repair: $db_path"
-    return 0
-  fi
-  log "repairing memory-index SQLite schema if needed"
-  bash "$repair_script" --db "$db_path" --service nas-mm-docker.service || warn "memory-index schema repair failed"
-}
-
 sqlite_user_table_count() {
   local db_path="$1"
   sqlite3 "$db_path" "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%';"
@@ -2637,6 +2647,7 @@ run_sqlite_clean_init_for_empty_db() {
   local init_path="$DB_INIT_DIR/$init_rel"
   local backup_path table_count
   DB_INIT_DID_CLEAN_INIT=0
+  DB_INIT_NEEDS_BASELINE_AFTER_UPDATES=0
 
   if [[ -z "$db_path" || "$db_path" == "null" ]]; then
     log "db-init ${module}: clean_db_path not declared; skip clean SQLite init"
@@ -2652,8 +2663,8 @@ run_sqlite_clean_init_for_empty_db() {
     if sqlite_db_is_valid "$db_path" 2>/dev/null; then
       table_count="$(sqlite_user_table_count "$db_path")"
       if [[ "$table_count" != "0" ]]; then
-        log "db-init ${module}: SQLite already has ${table_count} user table(s); applying idempotent baseline schema"
-        "$init_path" "$db_path"
+        log "db-init ${module}: SQLite already has ${table_count} user table(s); defer baseline schema until after updates"
+        DB_INIT_NEEDS_BASELINE_AFTER_UPDATES=1
         return 0
       fi
     else
@@ -2682,6 +2693,10 @@ run_sqlite_db_init_before_services() {
       mark_sqlite_module_updates_applied "$module" "$updates_rel"
     else
       run_sqlite_module_updates "$module" "$updates_rel" "$db_path"
+      if [[ "${DB_INIT_NEEDS_BASELINE_AFTER_UPDATES:-0}" == "1" ]]; then
+        log "db-init ${module}: applying idempotent baseline schema after updates"
+        "$DB_INIT_DIR/$init_rel" "$db_path"
+      fi
     fi
     assert_sqlite_contract_schema "$contract" "$module" "$db_path" "$clean_schema_rel"
   done < <(
@@ -3666,7 +3681,6 @@ main() {
   install_download_gateway_runtime
   install_safe_shutdown_guard
   deploy_index_runtime
-  repair_memory_index_schema_after_mm_deploy
   deploy_file_gateway_module
   deploy_playback_control_module
   deploy_media_metadata_module
