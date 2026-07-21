@@ -2233,9 +2233,12 @@ deploy_intel_ovms_runtime() {
     -e 's|^AI_UPSTREAM_CHAT_BASE_URL=.*|AI_UPSTREAM_CHAT_BASE_URL=http://127.0.0.1:8000|' \
     "$AI_APP_ROOT/config/runtime.env"
 
+  # 集成 GPU 与系统共享内存，OVMS 使用单并发以避免长上下文同时扩张 KV cache。
   # OVMS 首次换入内存可能超过 worker 默认的 90 秒；同时放宽网关和业务端超时。
   # shellcheck source=/dev/null
   source "$INTEL_OVMS_APP_ROOT/ovms.env"
+  set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_WORKER_GPU_CONCURRENCY \
+    "${AI_OVMS_WORKER_GPU_CONCURRENCY:-1}"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_WORKER_TASK_TIMEOUT_S \
     "${AI_OVMS_WORKER_TASK_TIMEOUT_S:-180}"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_GATEWAY_REQUEST_TIMEOUT_S \
