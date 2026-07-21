@@ -1062,7 +1062,7 @@ else
   else
     log "prepare bare-metal Intel OVMS runtime"
     require_copy "$BUILD_DIR/intel-ovms" "$BUNDLE_DIR/apps/"
-    chmod +x "$BUNDLE_DIR/apps/intel-ovms/install-intel-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/run-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/wait-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/ovms-openai-proxy.py"
+    chmod +x "$BUNDLE_DIR/apps/intel-ovms/install-intel-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/run-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/wait-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/warmup-ovms.sh" "$BUNDLE_DIR/apps/intel-ovms/ovms-openai-proxy.py"
     # NPU lightweight-chat lane (openvino_genai shim)
     chmod +x "$BUNDLE_DIR/apps/intel-ovms/install-genai-npu.sh" "$BUNDLE_DIR/apps/intel-ovms/run-genai-npu.sh" "$BUNDLE_DIR/apps/intel-ovms/genai-npu-shim.py"
     mkdir -p "$BUNDLE_DIR/apps/intel-ovms/artifacts"

@@ -182,6 +182,19 @@ INSTALL_DOCKER_IF_MISSING="${INSTALL_DOCKER_IF_MISSING:-1}"
 log() { echo "[install] $*"; }
 warn() { echo "[install][warn] $*" >&2; }
 
+set_config_env_key() {
+  local file="$1" key="$2" value="$3" tmp
+  tmp="$(mktemp)"
+  if grep -q "^${key}=" "$file" 2>/dev/null; then
+    sed "s#^${key}=.*#${key}=${value}#" "$file" > "$tmp"
+  else
+    cat "$file" > "$tmp"
+    printf '%s=%s\n' "$key" "$value" >> "$tmp"
+  fi
+  install -m 0644 "$tmp" "$file"
+  rm -f "$tmp"
+}
+
 is_mdns_virtual_interface_name() {
   local name="$1"
   case "$name" in
@@ -1769,6 +1782,7 @@ validate_bundle_layout() {
     must_exist "$APPS_DIR/intel-ovms/install-intel-ovms.sh"
     must_exist "$APPS_DIR/intel-ovms/run-ovms.sh"
     must_exist "$APPS_DIR/intel-ovms/wait-ovms.sh"
+    must_exist "$APPS_DIR/intel-ovms/warmup-ovms.sh"
     must_exist "$APPS_DIR/intel-ovms/ovms-openai-proxy.py"
     must_exist "$APPS_DIR/intel-ovms/ovms.env"
     must_exist "$APPS_DIR/intel-ovms/systemd/nas-ai-ovms.service"
@@ -2206,6 +2220,7 @@ deploy_intel_ovms_runtime() {
   sed -i "s|/opt/nas-stack/apps/intel-ovms|$INTEL_OVMS_APP_ROOT|g" "$INTEL_OVMS_APP_ROOT/systemd/"*.service
   chmod +x "$INTEL_OVMS_APP_ROOT/install-intel-ovms.sh" \
     "$INTEL_OVMS_APP_ROOT/run-ovms.sh" "$INTEL_OVMS_APP_ROOT/wait-ovms.sh" \
+    "$INTEL_OVMS_APP_ROOT/warmup-ovms.sh" \
     "$INTEL_OVMS_APP_ROOT/ovms-openai-proxy.py" \
     "$INTEL_OVMS_APP_ROOT/install-genai-npu.sh" \
     "$INTEL_OVMS_APP_ROOT/run-genai-npu.sh" \
@@ -2217,6 +2232,16 @@ deploy_intel_ovms_runtime() {
     -e 's|^AI_LLM_RUNTIME_BACKEND=.*|AI_LLM_RUNTIME_BACKEND=intel-ovms|' \
     -e 's|^AI_UPSTREAM_CHAT_BASE_URL=.*|AI_UPSTREAM_CHAT_BASE_URL=http://127.0.0.1:8000|' \
     "$AI_APP_ROOT/config/runtime.env"
+
+  # OVMS 首次换入内存可能超过 worker 默认的 90 秒；同时放宽网关和业务端超时。
+  # shellcheck source=/dev/null
+  source "$INTEL_OVMS_APP_ROOT/ovms.env"
+  set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_WORKER_TASK_TIMEOUT_S \
+    "${AI_OVMS_WORKER_TASK_TIMEOUT_S:-180}"
+  set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_GATEWAY_REQUEST_TIMEOUT_S \
+    "${AI_OVMS_GATEWAY_REQUEST_TIMEOUT_S:-180}"
+  set_config_env_key /etc/nas/nas.env LOCAL_CHAT_TIMEOUT_MS \
+    "${AI_OVMS_LOCAL_CHAT_TIMEOUT_MS:-200000}"
 
   # Workers run on the host for this profile, so their readiness checks must
   # use the host model repository rather than the Docker-only /models path.

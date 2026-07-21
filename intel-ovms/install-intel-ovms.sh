@@ -113,7 +113,8 @@ install_npu_driver() {
 }
 
 install_units() {
-  chmod 0755 "$APP_ROOT/run-ovms.sh" "$APP_ROOT/ovms-openai-proxy.py"
+  chmod 0755 "$APP_ROOT/run-ovms.sh" "$APP_ROOT/wait-ovms.sh" \
+    "$APP_ROOT/warmup-ovms.sh" "$APP_ROOT/ovms-openai-proxy.py"
   install -m 0644 "$APP_ROOT/systemd/nas-ai-ovms.service" /etc/systemd/system/nas-ai-ovms.service
   install -m 0644 "$APP_ROOT/systemd/nas-ai-ovms-proxy.service" /etc/systemd/system/nas-ai-ovms-proxy.service
   # NPU lightweight-chat shim (started separately once its venv + IR exist).

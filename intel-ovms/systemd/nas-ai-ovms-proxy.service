@@ -9,6 +9,7 @@ Type=simple
 EnvironmentFile=/opt/nas-stack/apps/intel-ovms/ovms.env
 ExecStartPre=/opt/nas-stack/apps/intel-ovms/wait-ovms.sh
 ExecStart=/usr/bin/python3 /opt/nas-stack/apps/intel-ovms/ovms-openai-proxy.py --listen 127.0.0.1:${AI_OVMS_PROXY_PORT} --upstream http://127.0.0.1:${AI_OVMS_PORT} --model ${AI_OVMS_MODEL_NAME}
+ExecStartPost=/opt/nas-stack/apps/intel-ovms/warmup-ovms.sh
 Restart=on-failure
 RestartSec=2
 TimeoutStartSec=0

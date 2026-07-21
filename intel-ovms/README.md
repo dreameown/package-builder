@@ -21,6 +21,12 @@ workload on a 32GB shared-memory Panther Lake host.
 `nas-ai-ovms-proxy.service` presents the existing loopback OpenAI `/v1` API
 on 8000, translating it to OVMS `/v3`.  The rest of ai-system is unchanged.
 
+The proxy runs `warmup-ovms.sh` after each start. The script sends a minimal
+non-streaming chat request so the first user request does not pay the model
+page-in cost. Warm-up failure is logged but does not prevent AI services from
+starting. `ovms.env` controls the warm-up retries/timeouts and also supplies
+the longer worker, gateway, and NexusGen request timeouts used by the installer.
+
 The installed NPU driver is intentionally not routed through OVMS for LLM
 generation. OVMS 2026.2.1's NPU `HttpLLMCalculator` is unreliable for this
 path. For a small NPU model, use a separate OpenVINO-GenAI OpenAI-compatible
