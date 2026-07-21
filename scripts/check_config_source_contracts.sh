@@ -149,6 +149,22 @@ if ! file_has_regex '^AI_LLM_BUILD_LOCAL=1$' "$ROOT_DIR/server-data-service/ai-s
   fail "full AI runtime must default to local LLM image build"
 fi
 
+for timeout_contract in \
+  '^AI_OVMS_UPSTREAM_CHAT_TIMEOUT_S=420$' \
+  '^AI_OVMS_WORKER_TASK_TIMEOUT_S=450$' \
+  '^AI_OVMS_GATEWAY_REQUEST_TIMEOUT_S=480$' \
+  '^AI_OVMS_LOCAL_CHAT_TIMEOUT_MS=510000$' \
+  '^AI_OVMS_AGENT_RUN_TIMEOUT_MS=900000$' \
+  '^AI_OVMS_AGENT_FINALIZATION_RESERVE_MS=120000$'; do
+  if ! file_has_regex "$timeout_contract" "$ROOT_DIR/build_package/intel-ovms/ovms.env"; then
+    fail "Intel OVMS timeout contract is incomplete: $timeout_contract"
+  fi
+done
+
+if ! file_has_regex 'AI_AGENT_RUN_TIMEOUT_MS' "$ROOT_DIR/build_package/install.sh"; then
+  fail "offline installer must persist the agent run timeout"
+fi
+
 if scan_regex 'NAS_DOCKER_REGISTRY_ORIGIN_IP|managed docker registry origin|configure_docker_registry_origin_host' \
   "$ROOT_DIR/build_package" \
   --glob '!build_package/output/**' \

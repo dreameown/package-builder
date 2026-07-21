@@ -2242,15 +2242,19 @@ deploy_intel_ovms_runtime() {
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_GATEWAY_CHAT_MAX_INFLIGHT \
     "${AI_OVMS_GATEWAY_CHAT_MAX_INFLIGHT:-1}"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_UPSTREAM_CHAT_TIMEOUT_S \
-    "${AI_OVMS_UPSTREAM_CHAT_TIMEOUT_S:-240}"
+    "${AI_OVMS_UPSTREAM_CHAT_TIMEOUT_S:-420}"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_WORKER_TASK_TIMEOUT_S \
-    "${AI_OVMS_WORKER_TASK_TIMEOUT_S:-270}"
+    "${AI_OVMS_WORKER_TASK_TIMEOUT_S:-450}"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_GATEWAY_REQUEST_TIMEOUT_S \
-    "${AI_OVMS_GATEWAY_REQUEST_TIMEOUT_S:-300}"
+    "${AI_OVMS_GATEWAY_REQUEST_TIMEOUT_S:-480}"
   set_config_env_key "$AI_APP_ROOT/config/runtime.env" AI_NATS_MAX_DELIVER \
     "${AI_OVMS_NATS_MAX_DELIVER:-2}"
   set_config_env_key /etc/nas/nas.env LOCAL_CHAT_TIMEOUT_MS \
-    "${AI_OVMS_LOCAL_CHAT_TIMEOUT_MS:-330000}"
+    "${AI_OVMS_LOCAL_CHAT_TIMEOUT_MS:-510000}"
+  set_config_env_key /etc/nas/nas.env AI_AGENT_RUN_TIMEOUT_MS \
+    "${AI_OVMS_AGENT_RUN_TIMEOUT_MS:-900000}"
+  set_config_env_key /etc/nas/nas.env AI_AGENT_FINALIZATION_RESERVE_MS \
+    "${AI_OVMS_AGENT_FINALIZATION_RESERVE_MS:-120000}"
   set_config_env_key /etc/nas/nas.env AI_OPENCLAW_TOOL_RESULT_CONTEXT_MAX_CHARS \
     "${AI_OVMS_OPENCLAW_TOOL_RESULT_CONTEXT_MAX_CHARS:-24000}"
 
