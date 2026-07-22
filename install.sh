@@ -15,6 +15,13 @@ ETC_CONFIG_DIR="$BUNDLE_ROOT/etc_config"
 CONFIGS_DIR="$BUNDLE_ROOT/configs"
 DB_INIT_DIR="$BUNDLE_ROOT/db-init"
 
+if [[ ! -f "$SCRIPT_DIR/nexusgen-pnpm-contract.sh" ]]; then
+  echo "[install][error] missing NexusGen pnpm contract helper: $SCRIPT_DIR/nexusgen-pnpm-contract.sh" >&2
+  exit 1
+fi
+# shellcheck source=scripts/nexusgen-pnpm-contract.sh
+source "$SCRIPT_DIR/nexusgen-pnpm-contract.sh"
+
 INSTALL_ROOT="${INSTALL_ROOT:-/opt/nas-stack}"
 APP_ROOT="$INSTALL_ROOT/apps"
 APP_INSTALLER_ROOT="$INSTALL_ROOT/app-installers"
@@ -1521,25 +1528,23 @@ ensure_pm2() {
 }
 
 ensure_pnpm() {
-  if command -v pnpm >/dev/null 2>&1; then
-    log "pnpm already installed: $(pnpm -v)"
-    return 0
-  fi
-
   ensure_cmd npm
-  local pnpm_version="${PNPM_VERSION:-10.30.3}"
-  log "pnpm not found; installing pnpm@$pnpm_version"
-  if command -v corepack >/dev/null 2>&1; then
-    export COREPACK_NPM_REGISTRY="$NPM_REGISTRY"
-    corepack enable
-    corepack prepare "pnpm@$pnpm_version" --activate
-    hash -r 2>/dev/null || true
+  local package_manager pnpm_version
+  package_manager="$(node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.packageManager || ""))' "$APPS_DIR/nexusgen-server/package.json")"
+  if [[ "$package_manager" != "pnpm@10.30.3" ]]; then
+    echo "[install][error] invalid NexusGen server packageManager: ${package_manager:-missing} (expected pnpm@10.30.3)" >&2
+    exit 1
   fi
-  if ! command -v pnpm >/dev/null 2>&1; then
-    npm install -g "pnpm@$pnpm_version" --registry "$NPM_REGISTRY" --no-audit --no-fund
+  pnpm_version="${package_manager#pnpm@}"
+  if [[ -n "${PNPM_VERSION:-}" && "${PNPM_VERSION:-}" != "$pnpm_version" ]]; then
+    echo "[install][error] PNPM_VERSION=${PNPM_VERSION:-} conflicts with bundle packageManager=$package_manager" >&2
+    exit 1
   fi
-  pnpm config set registry "$NPM_REGISTRY" --global
-  log "pnpm installed: $(pnpm -v)"
+  resolve_nexusgen_pnpm_command \
+    "$pnpm_version" \
+    "$INSTALL_ROOT/.installer-tools/pnpm-$pnpm_version" \
+    "$NPM_REGISTRY"
+  log "NexusGen pnpm command ready: $(run_nexusgen_pnpm --version)"
 }
 
 ensure_pm2_startup_for_root() {
@@ -1701,9 +1706,13 @@ validate_bundle_layout() {
   local arch
   arch="$(arch_to_go "$(uname -m)")"
   must_exist "$APPS_DIR/nexusgen-server/dist"
-  must_exist "$APPS_DIR/nexusgen-server/package.json"
+  if ! validate_nexusgen_server_pnpm_contract "$APPS_DIR/nexusgen-server"; then
+    echo "[install][error] invalid NexusGen server pnpm/OpenClaw bundle contract" >&2
+    exit 1
+  fi
   must_exist "$APPS_DIR/edge-proxy/dist"
   must_exist "$APPS_DIR/edge-proxy/package.json"
+  must_exist "$APPS_DIR/edge-proxy/package-lock.json"
   must_exist "$BUNDLE_ROOT/scripts/nas-error-log-wrapper.py"
   must_exist "$BUNDLE_ROOT/scripts/install-download-gateway.sh"
   must_exist "$DOWNLOADS_DIR/transmission-4.1.2.tar.xz"
@@ -1923,32 +1932,27 @@ deploy_node_apps() {
     fi
     mkdir -p "$dst"
 
-    rm -rf "$dst/dist"
+    rm -rf "$dst/dist" "$dst/patches"
     [[ "$app" != "edge-proxy" ]] || rm -rf "$dst/config"
-    rm -f "$dst/package.json" "$dst/package-lock.json" "$dst/pm2.config.cjs" "$dst/runtime-bootstrap.cjs"
+    rm -f \
+      "$dst/package.json" \
+      "$dst/package-lock.json" \
+      "$dst/pnpm-lock.yaml" \
+      "$dst/pnpm-workspace.yaml" \
+      "$dst/.node-app-input.sha256" \
+      "$dst/pm2.config.cjs" \
+      "$dst/runtime-bootstrap.cjs"
     cp -R "$src/." "$dst/"
 
-    if [[ ! -f "$dst/package-lock.json" ]]; then
-      echo "[install][error] required node lockfile missing: $dst/package-lock.json" >&2
-      exit 1
-    fi
     (
       cd "$dst"
-      node_app_hash=""
-      node_app_hash="$(
-        {
-          sha256sum package-lock.json
-          sha256sum package.json
-        } | sha256sum | awk '{print $1}'
-      )"
-      if [[ ! -f pnpm-lock.yaml || ! -f .node-app-input.sha256 || "$(cat .node-app-input.sha256)" != "$node_app_hash" ]]; then
-        rm -f pnpm-lock.yaml
-        pnpm import
-        printf '%s\n' "$node_app_hash" > .node-app-input.sha256
+      if [[ "$app" == "nexusgen-server" ]]; then
+        run_nexusgen_pnpm install --prod --frozen-lockfile --prefer-offline --registry "$NPM_REGISTRY"
+      else
+        npm ci --omit=dev --prefer-offline --registry "$NPM_REGISTRY" --no-audit --no-fund
       fi
-      pnpm install --prod --frozen-lockfile --prefer-offline --registry "$NPM_REGISTRY"
       if node -e "require.resolve('better-sqlite3')" >/dev/null 2>&1; then
-        pnpm rebuild better-sqlite3
+        run_nexusgen_pnpm rebuild better-sqlite3
         node -e "require('better-sqlite3'); console.log('[install] better-sqlite3 native binding ok')"
       fi
     )

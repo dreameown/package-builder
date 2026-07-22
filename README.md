@@ -26,6 +26,13 @@ cd build_package
 cp urls.example.env urls.env
 ```
 
+NexusGen Server 的构建和目标机生产依赖安装统一使用
+`package.json` 声明的 `pnpm@10.30.3`。离线包会原样携带
+`pnpm-lock.yaml`、`pnpm-workspace.yaml` 和 `patches/openclaw@2026.6.10.patch`，
+目标机只允许执行 `pnpm install --prod --frozen-lockfile`，不会从
+`package-lock.json` 重新生成 pnpm 锁文件。这样 OpenClaw 补丁和
+`allowBuilds` 生命周期策略与构建源码保持一致。
+
 按需填 `urls.env`（不填时使用 `urls.pinned.env` 里的固定版本；`USE_GITHUB_LATEST=1` 才会尝试 GitHub latest）：
 - `SEAWEEDFS_URL`
 - `QDRANT_ARCHIVE_URL`

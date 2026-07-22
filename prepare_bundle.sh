@@ -868,6 +868,9 @@ NEXUSGEN_DIR="$NEXUSGEN_DIR" bash "$BUILD_DIR/scripts/check_no_docker_tcp_contra
 log "run config source contract guard"
 bash "$BUILD_DIR/scripts/check_config_source_contracts.sh"
 
+log "run NexusGen pnpm bundle contract guard"
+NEXUSGEN_DIR="$NEXUSGEN_DIR" bash "$BUILD_DIR/scripts/check_nexusgen_pnpm_bundle_contract.sh"
+
 export npm_config_update_notifier=false
 export npm_config_audit=false
 export npm_config_fund=false
@@ -884,6 +887,58 @@ npm_install_and_build() {
     fi
     npm run build
   )
+}
+
+NEXUSGEN_SERVER_PNPM_VERSION="10.30.3"
+
+run_nexusgen_server_pnpm() {
+  local dir="$1"
+  shift
+  local package_manager
+  package_manager="$(node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.packageManager || ""))' "$dir/package.json")"
+  if [[ "$package_manager" != "pnpm@$NEXUSGEN_SERVER_PNPM_VERSION" ]]; then
+    echo "[prepare] invalid NexusGen server packageManager: ${package_manager:-missing} (expected pnpm@$NEXUSGEN_SERVER_PNPM_VERSION)" >&2
+    exit 1
+  fi
+
+  (
+    cd "$dir"
+    if command -v corepack >/dev/null 2>&1; then
+      if [[ "$(corepack pnpm --version)" != "$NEXUSGEN_SERVER_PNPM_VERSION" ]]; then
+        echo "[prepare] corepack did not resolve pnpm@$NEXUSGEN_SERVER_PNPM_VERSION from packageManager" >&2
+        exit 1
+      fi
+      corepack pnpm "$@"
+    else
+      command -v pnpm >/dev/null 2>&1 || {
+        echo "[prepare] corepack is unavailable and pnpm is not installed" >&2
+        exit 1
+      }
+      if [[ "$(pnpm --version)" != "$NEXUSGEN_SERVER_PNPM_VERSION" ]]; then
+        echo "[prepare] pnpm version mismatch: $(pnpm --version) (expected $NEXUSGEN_SERVER_PNPM_VERSION)" >&2
+        exit 1
+      fi
+      pnpm "$@"
+    fi
+  )
+}
+
+pnpm_install_and_build_nexusgen_server() {
+  local dir="$1"
+  [[ -f "$dir/pnpm-lock.yaml" ]] || {
+    echo "[prepare] required NexusGen server lockfile missing: $dir/pnpm-lock.yaml" >&2
+    exit 1
+  }
+  [[ -f "$dir/pnpm-workspace.yaml" ]] || {
+    echo "[prepare] required NexusGen server workspace policy missing: $dir/pnpm-workspace.yaml" >&2
+    exit 1
+  }
+  [[ -f "$dir/patches/openclaw@2026.6.10.patch" ]] || {
+    echo "[prepare] required OpenClaw patch missing: $dir/patches/openclaw@2026.6.10.patch" >&2
+    exit 1
+  }
+  run_nexusgen_server_pnpm "$dir" install --frozen-lockfile --prefer-offline
+  run_nexusgen_server_pnpm "$dir" run build
 }
 
 log "build nas_all_in_one binaries"
@@ -950,7 +1005,7 @@ done
 log "build nexusgen server"
 log "force clean nexusgen server dist before rebuild"
 rm -rf "$NEXUSGEN_DIR/server/dist"
-npm_install_and_build "$NEXUSGEN_DIR/server"
+pnpm_install_and_build_nexusgen_server "$NEXUSGEN_DIR/server"
 node --check "$NEXUSGEN_DIR/server/dist/index.js"
 [[ -f "$NEXUSGEN_DIR/server/dist/agent/core/runPolicy.js" ]] || {
   echo "[prepare] missing agent policy runtime in server dist: server/dist/agent/core/runPolicy.js" >&2
@@ -958,8 +1013,13 @@ node --check "$NEXUSGEN_DIR/server/dist/index.js"
 }
 mkdir -p "$BUNDLE_DIR/apps/nexusgen-server"
 safe_copy "$NEXUSGEN_DIR/server/dist" "$BUNDLE_DIR/apps/nexusgen-server/"
-safe_copy "$NEXUSGEN_DIR/server/package.json" "$BUNDLE_DIR/apps/nexusgen-server/"
-require_copy "$NEXUSGEN_DIR/server/package-lock.json" "$BUNDLE_DIR/apps/nexusgen-server/"
+require_copy "$NEXUSGEN_DIR/server/package.json" "$BUNDLE_DIR/apps/nexusgen-server/"
+require_copy "$NEXUSGEN_DIR/server/pnpm-lock.yaml" "$BUNDLE_DIR/apps/nexusgen-server/"
+require_copy "$NEXUSGEN_DIR/server/pnpm-workspace.yaml" "$BUNDLE_DIR/apps/nexusgen-server/"
+mkdir -p "$BUNDLE_DIR/apps/nexusgen-server/patches"
+require_copy \
+  "$NEXUSGEN_DIR/server/patches/openclaw@2026.6.10.patch" \
+  "$BUNDLE_DIR/apps/nexusgen-server/patches/"
 safe_copy "$NEXUSGEN_DIR/server/pm2.config.cjs" "$BUNDLE_DIR/apps/nexusgen-server/"
 safe_copy "$NEXUSGEN_DIR/server/runtime-bootstrap.cjs" "$BUNDLE_DIR/apps/nexusgen-server/"
 
@@ -1099,6 +1159,7 @@ chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/source-profile.sh"
 chmod +x "$BUNDLE_DIR/apps/nas-mm-docker/nas-path-defaults.sh"
 require_copy "$BUILD_DIR/scripts/source-profile.sh" "$BUNDLE_DIR/scripts/source-profile.sh"
 require_copy "$BUILD_DIR/scripts/nas-path-defaults.sh" "$BUNDLE_DIR/scripts/nas-path-defaults.sh"
+require_copy "$BUILD_DIR/scripts/nexusgen-pnpm-contract.sh" "$BUNDLE_DIR/scripts/nexusgen-pnpm-contract.sh"
 require_copy "$BUILD_DIR/scripts/stage-db-init-from-sources.py" "$BUNDLE_DIR/scripts/stage-db-init-from-sources.py"
 require_copy "$BUILD_DIR/scripts/resolve-mm-module-config.py" "$BUNDLE_DIR/scripts/resolve-mm-module-config.py"
 chmod +x "$BUNDLE_DIR/scripts/source-profile.sh"
@@ -1347,6 +1408,9 @@ manifest_file="$BUNDLE_DIR/configs/bundle-manifest.txt"
   echo "bundle_profile=${BUNDLE_PROFILE}"
   echo "bundle_commit=${PACKAGE_GIT_COMMIT}"
   echo "bundle_build_time=${PACKAGE_BUILD_TIME}"
+  echo "nexusgen_server_package_manager=pnpm@${NEXUSGEN_SERVER_PNPM_VERSION}"
+  echo "nexusgen_server_lockfile=pnpm-lock.yaml"
+  echo "nexusgen_server_openclaw_patch=patches/openclaw@2026.6.10.patch"
 } > "$manifest_file"
 
 cat > "$BUNDLE_DIR/README.md" <<'EOF'
