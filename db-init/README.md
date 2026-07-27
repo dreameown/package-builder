@@ -25,7 +25,9 @@ Current module entries:
 - `memory-index`: `server-data-service/nas-mm-modules/memory-index-module/db-init`.
 - `mm-gateway-index-state`: `server-data-service/nas-mm-gateway/internal/indexstate/db-init`.
 - `mm-gateway-file-catalog`: `server-data-service/nas-mm-gateway/internal/filecatalog/db-init`.
+- `mm-gateway-semantic-attributes`: `server-data-service/nas-mm-gateway/internal/semanticattribute/db-init`.
 - `mm-gateway-dead-letters`: `server-data-service/nas-mm-gateway/internal/scheduler/db-init`.
 - `mm-index`: `server-data-service/nas-mm-modules/mm-index-module/db-init`.
 - `face-pipeline`: `server-data-service/nas-mm-modules/face-pipeline-module/db-init`.
 - `animal-pipeline`: `server-data-service/nas-mm-modules/animal-pipeline-module/db-init`.
+- `audit`: `server-data-service/nas-data-modules/audit-module/db-init`.

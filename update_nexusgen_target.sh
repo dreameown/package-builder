@@ -87,7 +87,7 @@ Options:
   --git-ref <ref>                 remote branch/ref to pull (default: codex/rescue-clean)
   --git-pull-args <args>          git pull args (default: --ff-only)
   --skip-git-pull                 skip git pull
-  --skip-legacy-nginx-cleanup     skip removal of the old nginx port-81 static site
+  --skip-legacy-nginx-cleanup     skip removal of old NAS-owned nginx static/webdav configs
   -h, --help                      show this help
 
 Environment overrides use the same upper-case names as the options, for example:
@@ -324,6 +324,33 @@ cleanup_legacy_nginx_static_81() {
   fi
 }
 
+cleanup_legacy_webdav_nginx_config() {
+  [[ "$SKIP_LEGACY_NGINX_CLEANUP" == "1" ]] && return 0
+  local files=(
+    "/etc/nginx/sites-available/nas-webdav"
+    "/etc/nginx/sites-enabled/nas-webdav"
+    "/etc/nginx/conf.d/nas-webdav.conf"
+    "/etc/nginx/snippets/nas-password-auth.conf"
+    "/etc/nginx/snippets/nas-authd.conf"
+  )
+  local found=0
+  local f
+  for f in "${files[@]}"; do
+    if [[ -e "$f" || -L "$f" ]]; then
+      found=1
+      break
+    fi
+  done
+  [[ "$found" == "1" ]] || return 0
+  log "removing legacy nginx webdav config; WebDAV is served by nas-webdavd"
+  rm -f "${files[@]}"
+  if command -v nginx >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet nginx.service 2>/dev/null; then
+      nginx -t >/dev/null 2>&1 && systemctl reload nginx.service 2>/dev/null || true
+    fi
+  fi
+}
+
 main() {
   require_cmd git
   require_cmd npm
@@ -371,6 +398,7 @@ main() {
 
   restart_pm2_server
   cleanup_legacy_nginx_static_81
+  cleanup_legacy_webdav_nginx_config
 
   log "done"
 }

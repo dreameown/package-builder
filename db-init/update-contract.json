@@ -189,6 +189,7 @@
             "file_id",
             "owner_user_id",
             "storage_bucket",
+            "storage_identity",
             "logical_path",
             "parent_path",
             "storage_path",
@@ -223,6 +224,35 @@
       }
     },
     {
+      "module": "mm-gateway-semantic-attributes",
+      "datastores": ["sqlite"],
+      "schema_state_key": "mm_gateway_semantic_attributes.sqlite",
+      "schema_source_dir": "server-data-service/nas-mm-gateway/internal/semanticattribute/db-init",
+      "clean_db_path": "/var/lib/nas/mm-gateway/semantic_attribute_index.sqlite",
+      "clean_init": "mm-gateway-semantic-attributes/init.sh",
+      "clean_schema": "mm-gateway-semantic-attributes/schema.sql",
+      "updates_dir": "mm-gateway-semantic-attributes/updates",
+      "runtime_schema_sources": ["server-data-service/nas-mm-gateway/internal/httpapi"],
+      "runtime_schema_mode": 2,
+      "sqlite_schema_assertions": {
+        "required_columns": {
+          "attribute_facts": [
+            "file_id",
+            "path",
+            "namespace",
+            "value_norm",
+            "value",
+            "source_module",
+            "source_entity_kind",
+            "source_entity_id",
+            "source_revision",
+            "confidence",
+            "updated_at_unix"
+          ]
+        }
+      }
+    },
+    {
       "module": "mm-gateway-dead-letters",
       "datastores": ["sqlite"],
       "schema_state_key": "mm_gateway_dead_letters.sqlite",
@@ -242,7 +272,7 @@
             "node_id",
             "module_id",
             "action",
-            "final_status",
+            "final_status_code",
             "reason",
             "attempts",
             "max_attempts",
@@ -257,7 +287,7 @@
           "scheduler_runs": [
             "run_id",
             "pipeline_id",
-            "status",
+            "status_code",
             "run_json",
             "created_at_unix",
             "updated_at_unix"
@@ -348,6 +378,38 @@
       "updates_dir": "animal-pipeline/updates",
       "runtime_schema_sources": ["server-data-service/nas-mm-modules/animal-pipeline-module"],
       "runtime_schema_mode": 2
+    },
+    {
+      "module": "audit",
+      "datastores": ["sqlite"],
+      "schema_state_key": "audit.sqlite",
+      "schema_source_dir": "server-data-service/nas-data-modules/audit-module/db-init",
+      "clean_db_path": "/var/lib/nas/audit/audit.db",
+      "clean_init": "audit/init.sh",
+      "clean_schema": "audit/schema.sql",
+      "updates_dir": "audit/updates",
+      "runtime_schema_sources": ["server-data-service/nas-data-modules/audit-module"],
+      "runtime_schema_mode": 2,
+      "sqlite_schema_assertions": {
+        "required_columns": {
+          "audit_events": [
+            "id",
+            "ts_ms",
+            "actor_user_id",
+            "actor_role",
+            "action",
+            "target_kind",
+            "target_id",
+            "target_path",
+            "result",
+            "request_id",
+            "session_id",
+            "ip",
+            "user_agent",
+            "metadata_json"
+          ]
+        }
+      }
     }
   ],
   "cloud_modules": [

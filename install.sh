@@ -1483,6 +1483,30 @@ cleanup_legacy_nginx_static_81() {
   fi
 }
 
+cleanup_legacy_webdav_nginx_config() {
+  local files=(
+    "/etc/nginx/sites-available/nas-webdav"
+    "/etc/nginx/sites-enabled/nas-webdav"
+    "/etc/nginx/conf.d/nas-webdav.conf"
+    "/etc/nginx/snippets/nas-password-auth.conf"
+    "/etc/nginx/snippets/nas-authd.conf"
+  )
+  local found=0
+  local f
+  for f in "${files[@]}"; do
+    if [[ -e "$f" || -L "$f" ]]; then
+      found=1
+      break
+    fi
+  done
+  [[ "$found" == "1" ]] || return 0
+  log "removing legacy nginx webdav config; WebDAV is served by nas-webdavd"
+  rm -f "${files[@]}"
+  if command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx.service 2>/dev/null; then
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx.service 2>/dev/null || true
+  fi
+}
+
 install_node_latest() {
   if command -v node >/dev/null 2>&1; then
     log "node already installed: $(node -v)"
@@ -3634,6 +3658,7 @@ main() {
   install_jellyfin_ffmpeg
   install_zfs_optional
   cleanup_legacy_nginx_static_81
+  cleanup_legacy_webdav_nginx_config
   install_node_latest
   ensure_docker_if_missing
   if ! install_uses_ai_docker_runtime; then
