@@ -1578,8 +1578,21 @@ ensure_pm2_startup_for_root() {
   pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || warn "pm2 startup registration failed"
 }
 
+is_pm2_log_path_ready() {
+  timeout 5s /bin/sh -c '
+    set -eu
+    install -d -m 0755 /var/log/nas /var/log/nas/pm2
+    : > /var/log/nas/pm2/.install-io-probe
+    rm -f /var/log/nas/pm2/.install-io-probe
+  ' >/dev/null 2>&1
+}
+
 install_pm2_log_management() {
   log "installing PM2 log management"
+  if ! is_pm2_log_path_ready; then
+    warn "skip PM2 log bridge: /var/log/nas is not writable or its mount is disconnected"
+    return 0
+  fi
   install -d -m 0755 /var/log/nas /var/log/nas/pm2
 
   cat >/etc/logrotate.d/nas-pm2 <<'EOF'
@@ -1601,6 +1614,7 @@ EOF
 [Unit]
 Description=NAS PM2 application log journal bridge
 After=pm2-root.service
+RequiresMountsFor=/var/log/nas
 
 [Service]
 Type=simple

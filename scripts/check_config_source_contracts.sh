@@ -86,6 +86,11 @@ file_has_regex() {
   PATTERN="$pattern" perl -ne 'BEGIN { $p = $ENV{"PATTERN"}; $found = 0 } if (/$p/) { $found = 1; last } END { exit($found ? 0 : 1) }' "$file"
 }
 
+if scan_regex 'NAS_GO_PORTAL_BASE_URL|http://127\.0\.0\.1:8080|http://localhost:8080' \
+  "$ROOT_DIR/nexusgen1-rescue-clean/server/src"; then
+  fail "runtime server must not depend on the init portal port 8080"
+fi
+
 # The AI model root is owned by nas-config at runtime and seeded by
 # build_package/scripts/nas-path-defaults.sh during install packaging. Keep it
 # out of runtime env files, compose files, and ad-hoc installers.
