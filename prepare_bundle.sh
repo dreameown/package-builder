@@ -1234,13 +1234,6 @@ require_copy "$ROOT_DIR/server-data-service/nas-data-modules/audit-module/config
 require_copy "$ROOT_DIR/server-data-service/nas-data-modules/audit-module/deploy/systemd/nas-audit.service" "$BUNDLE_DIR/apps/audit/deploy/systemd/"
 assert_nas_root_ordered_systemd_unit "$BUNDLE_DIR/apps/audit/deploy/systemd/nas-audit.service"
 
-if [[ -n "${IROH_BIN_PATH:-}" && -x "${IROH_BIN_PATH:-}" ]]; then
-  log "copy iroh binary from $IROH_BIN_PATH"
-  cp "$IROH_BIN_PATH" "$BUNDLE_DIR/bin/iroh"
-else
-  warn "IROH_BIN_PATH not set or not executable, you can add bin/iroh manually"
-fi
-
 arch_primary="$(echo "$TARGET_ARCHS" | awk '{print $1}')"
 if [[ "${USE_GITHUB_LATEST:-}" == "1" ]]; then
   SEAWEEDFS_URL="${SEAWEEDFS_URL:-$(github_latest_asset_url "seaweedfs/seaweedfs" "linux_${arch_primary}\\.tar\\.gz$" || true)}"

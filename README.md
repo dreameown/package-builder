@@ -35,7 +35,6 @@ cp urls.example.env urls.env
 - `MM_YOLO_WEIGHTS_URL`
 - `MM_FACE_CASCADE_URL`
 - `INSIGHTFACE_BUFFALO_L_URL`
-- `IROH_BIN_PATH`
 
 也可以提前把文件放入 `build_package/downloads/`，打包时会优先复用本地缓存，不再联网下载：
 - `seaweedfs.tar.gz`
@@ -158,7 +157,7 @@ bash prepare_bundle.sh --profile dev --llm-interaction-log 1
 
 产物在 `build_package/output/`，包含：
 - `downloads/`：第三方安装包
-- `bin/`：`iroh` 和 `nas_all_in_one` 编译二进制
+- `bin/`：`nas_all_in_one` 和设备端 `nas-client-agent` 编译二进制
 - `apps/`：`nexusgen-server`、`edge-proxy`、`ai-system` 构建产物
 - `scripts/install.sh`：安装脚本
 
@@ -172,7 +171,7 @@ sudo bash install.sh
 安装脚本会做：
 - 按 `source-profile` 统一设置 `apt`、`docker`、`npm`、`pip`、`go` 和 Docker 镜像构建源
 - 安装 `zfs`、`mdns(avahi)`、`node`、`pm2`
-- 安装/部署 `iroh`、`nas-root`、`nas-user`、`nats`、`qdrant`、`seaweedfs`、`frpc`
+- 安装/部署 `nas-client-agent`、`nas-root`、`nas-user`、`nats`、`qdrant`、`seaweedfs`、`frpc`
 - 部署 `nexusgen-server` 和 `edge-proxy` 并交给 pm2
 - 部署 `ai-system`（llama.cpp Vulkan runtime compose + gateway/worker systemd 单元）并开机自启
 - 部署 MM UDS 模块集（`nas-mm-gateway` + `context-gate` + `core-meta` + `animal-pipeline` + `animal-model-service` + `face-pipeline` + `face-model-service` + `thumbnail` + `mm-index` + `text-index` + `doc-ocr`）并写入宿主机服务

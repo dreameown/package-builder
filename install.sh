@@ -1873,12 +1873,6 @@ install_bundled_binaries() {
   local arch
   arch="$(arch_to_go "$(uname -m)")"
 
-  if [[ -x "$BIN_DIR/iroh" ]]; then
-    install -m 0755 "$BIN_DIR/iroh" /usr/local/bin/iroh
-  else
-    warn "iroh binary missing in bundle/bin/iroh"
-  fi
-
   if [[ -x "$BIN_DIR/nas-client-agent-linux-$arch" ]]; then
     install -m 0755 "$BIN_DIR/nas-client-agent-linux-$arch" /usr/local/bin/nas-client-agent
   elif [[ -x "$BIN_DIR/nas-client-agent" ]]; then
