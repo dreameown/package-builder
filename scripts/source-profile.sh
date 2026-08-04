@@ -41,7 +41,6 @@ apply_source_profile_defaults() {
       : "${NAS_SENSENOVA_U1_DOCKER_IMAGE_PREFIX:=docker.nexusgen.one/dockerhub}"
       : "${NAS_SENSENOVA_U1_ROCM_RUNTIME_IMAGE:=docker.nexusgen.one/dockerhub/rocm/dev-ubuntu-24.04:7.2.1}"
       : "${NAS_SENSENOVA_U1_GO_BUILD_IMAGE:=docker.nexusgen.one/dockerhub/library/golang:1.24-bookworm}"
-      : "${AGENT_TOOLS_SYSTEM_BASE_IMAGE:=node:20-bookworm-slim}"
       : "${NAS_SENSENOVA_U1_PIP_INDEX_URL:=https://pypi.tuna.tsinghua.edu.cn/simple}"
       : "${NAS_SENSENOVA_U1_TORCH_ROCM_INDEX_URL:=https://mirrors.aliyun.com/pytorch-wheels/rocm6.3}"
       ;;
@@ -78,7 +77,6 @@ apply_source_profile_defaults() {
       : "${NAS_SENSENOVA_U1_DOCKER_IMAGE_PREFIX:=}"
       : "${NAS_SENSENOVA_U1_ROCM_RUNTIME_IMAGE:=rocm/dev-ubuntu-22.04:6.3}"
       : "${NAS_SENSENOVA_U1_GO_BUILD_IMAGE:=golang:1.24-bookworm}"
-      : "${AGENT_TOOLS_SYSTEM_BASE_IMAGE:=node:20-bookworm-slim}"
       : "${NAS_SENSENOVA_U1_PIP_INDEX_URL:=https://pypi.org/simple}"
       : "${NAS_SENSENOVA_U1_TORCH_ROCM_INDEX_URL:=https://download.pytorch.org/whl/rocm6.3}"
       ;;
@@ -100,5 +98,4 @@ apply_source_profile_defaults() {
   export NAS_SENSENOVA_U1_HF_ENDPOINT NAS_SENSENOVA_U1_DOCKER_IMAGE_PREFIX
   export NAS_SENSENOVA_U1_ROCM_RUNTIME_IMAGE NAS_SENSENOVA_U1_GO_BUILD_IMAGE
   export NAS_SENSENOVA_U1_PIP_INDEX_URL NAS_SENSENOVA_U1_TORCH_ROCM_INDEX_URL
-  export AGENT_TOOLS_SYSTEM_BASE_IMAGE
 }

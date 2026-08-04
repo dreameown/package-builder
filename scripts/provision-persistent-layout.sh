@@ -344,7 +344,6 @@ stop_write_heavy_services() {
     nas-mm-docker.service
     nas-file-gateway.service
     nas-playback-control.service
-    nas-agent-tools-system.service
     nas-ai-runtime.service
     nas-ai-gateway.service
     nas-ai-worker-cpu.service

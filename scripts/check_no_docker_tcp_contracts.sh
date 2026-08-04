@@ -92,7 +92,6 @@ if scan_regex '^\s*EXPOSE\b' \
 fi
 
 if scan_regex '^\s*(ports|network_mode)\s*:|172\.17\.0\.1|host-gateway' \
-  "$ROOT_DIR/build_package/agent-tools-system" \
   "$ROOT_DIR/build_package/mm_docker" \
   "$ROOT_DIR/server-data-service/nas-mm-gateway" \
   "$ROOT_DIR/server-data-service/nas-mm-modules" \

@@ -175,8 +175,7 @@ if ! SOURCE_PROFILE=cn bash -c '
   [[ "$MM_DOCKER_DEBIAN_IMAGE" == "debian:bookworm-slim" ]] &&
   [[ "$MM_DOCKER_PYTHON_IMAGE" == "python:3.11-slim" ]] &&
   [[ "$AI_LLM_BUILD_BASE_IMAGE" == "ubuntu:24.04" ]] &&
-  [[ "$AI_EMBED_IMAGE" == "michaelf34/infinity:latest-cpu" ]] &&
-  [[ "$AGENT_TOOLS_SYSTEM_BASE_IMAGE" == "node:20-bookworm-slim" ]]
+  [[ "$AI_EMBED_IMAGE" == "michaelf34/infinity:latest-cpu" ]]
 ' _ "$ROOT_DIR/build_package/scripts/source-profile.sh"; then
   fail "cn source profile must keep Docker Hub image names primary and use Harbor only as fallback"
 fi
@@ -189,8 +188,13 @@ if ! file_has_regex 'MM_DOCKER_SERVICE_START_MODE=.*defer' "$ROOT_DIR/build_pack
   fail "MM Docker installer must support deferred service start"
 fi
 
-if file_has_regex 'systemctl restart nas-agent-tools-system\\.service' "$ROOT_DIR/build_package/install.sh"; then
-  fail "agent-tools service must not restart during deploy; start it from start_services"
+if scan_regex 'agent-tools-system|nas-agent-tools-system|AGENT_TOOLS_SYSTEM|AGENT_TOOLS_SOCKET_PATH|AGENT_TOOLS_HOME' \
+  "$ROOT_DIR/build_package" \
+  "$ROOT_DIR/deploy" \
+  --glob '!build_package/output/**' \
+  --glob '!build_package/scripts/check_config_source_contracts.sh' \
+  --glob '!**/check_config_source_contracts.sh'; then
+  fail "legacy agent-tools-system sidecar must not be packaged or installed; AI tools use the provider registry"
 fi
 
 if file_has_regex 'systemctl mask zfs-' "$ROOT_DIR/build_package/install.sh"; then

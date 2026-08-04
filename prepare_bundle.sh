@@ -1071,29 +1071,6 @@ else
   fi
 fi
 
-log "prepare agent-tools-system docker runtime contract"
-mkdir -p "$BUNDLE_DIR/apps/agent-tools-system"
-require_copy "$BUILD_DIR/agent-tools-system/docker-compose.yml" "$BUNDLE_DIR/apps/agent-tools-system/"
-require_copy "$BUILD_DIR/agent-tools-system/Dockerfile" "$BUNDLE_DIR/apps/agent-tools-system/"
-if [[ -d "$NEXUSGEN_DIR/agent-tools-system" ]]; then
-  log "build agent tools sidecar docker runtime"
-  npm_install_and_build "$NEXUSGEN_DIR/agent-tools-system"
-  require_copy "$NEXUSGEN_DIR/agent-tools-system/package.json" "$BUNDLE_DIR/apps/agent-tools-system/"
-  require_copy "$NEXUSGEN_DIR/agent-tools-system/package-lock.json" "$BUNDLE_DIR/apps/agent-tools-system/"
-  require_copy "$NEXUSGEN_DIR/agent-tools-system/dist" "$BUNDLE_DIR/apps/agent-tools-system/"
-  log "package agent-tools-system docker image"
-  mkdir -p "$BUNDLE_DIR/apps/agent-tools-system/images"
-  docker buildx build \
-    --platform linux/amd64 \
-    --build-arg "BASE_IMAGE=${AGENT_TOOLS_SYSTEM_BASE_IMAGE:-node:20-bookworm-slim}" \
-    --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-}" \
-    -t nexusgen/agent-tools-system:latest \
-    --output "type=docker,dest=$BUNDLE_DIR/apps/agent-tools-system/images/agent-tools-system_linux_amd64.tar" \
-    "$BUNDLE_DIR/apps/agent-tools-system"
-else
-  warn "agent-tools-system source missing under $NEXUSGEN_DIR; agent-tools-system docker image cannot be built from bundle"
-fi
-
 log "skip legacy nas-index-system host runtime packaging; index runtime is MM Docker/UDS only"
 
 log "skip sensenova-u1 runtime installer packaging; app-store distributes installerPackageUrl"

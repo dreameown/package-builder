@@ -21,7 +21,6 @@ APP_INSTALLER_ROOT="$INSTALL_ROOT/app-installers"
 AI_APP_ROOT="$APP_ROOT/ai-system"
 INTEL_OVMS_APP_ROOT="$APP_ROOT/intel-ovms"
 MM_DOCKER_APP_ROOT="$APP_ROOT/nas-mm-docker"
-AGENT_TOOLS_APP_ROOT="$APP_ROOT/agent-tools-system"
 FILE_GATEWAY_APP_ROOT="$APP_ROOT/file-gateway"
 PLAYBACK_APP_ROOT="$APP_ROOT/playback-control"
 MEDIA_METADATA_APP_ROOT="$APP_ROOT/media-metadata"
@@ -153,7 +152,6 @@ NAS_DEFAULT_AGENT_RUNTIME_HOME="${NAS_DEFAULT_AGENT_RUNTIME_HOME:-${NAS_DEFAULT_
 NAS_DEFAULT_AGENT_WORKSPACE_DIR="${NAS_DEFAULT_AGENT_WORKSPACE_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/workspaces}"
 NAS_DEFAULT_AGENT_ATTACHMENT_DIR="${NAS_DEFAULT_AGENT_ATTACHMENT_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/attachments}"
 NAS_DEFAULT_AGENT_GENERATED_DIR="${NAS_DEFAULT_AGENT_GENERATED_DIR:-${NAS_DEFAULT_AGENT_RUNTIME_HOME}/generated}"
-NAS_DEFAULT_AGENT_TOOLS_HOME="${NAS_DEFAULT_AGENT_TOOLS_HOME:-${NAS_DEFAULT_DOCKER_WORKSPACE_ROOT}/agent-tools-system}"
 
 # Auto-detect profile when --profile not explicitly provided. Intel OVMS is a
 # full bare-metal runtime and deliberately has no ai-system compose file.
@@ -537,19 +535,9 @@ EOF
   if ! grep -q '^NAS_WORKSPACE_CLEANUP_TTL_SECONDS=' "$env_file" 2>/dev/null; then
     echo "NAS_WORKSPACE_CLEANUP_TTL_SECONDS=86400" >> "$env_file"
   fi
-  if ! grep -q '^AGENT_TOOLS_HOME=' "$env_file" 2>/dev/null; then
-    echo "AGENT_TOOLS_HOME=${NAS_DEFAULT_AGENT_TOOLS_HOME}" >> "$env_file"
-  fi
   set_env_key_if_legacy_value NEXUSGEN_AGENT_HOME /var/lib/nas/intelligent-agent "$NAS_DEFAULT_AGENT_RUNTIME_HOME"
   set_env_key_if_legacy_value NEXUSGEN_AGENT_WORKSPACE_DIR /var/lib/nas/intelligent-agent/workspaces "$NAS_DEFAULT_AGENT_WORKSPACE_DIR"
   set_env_key_if_legacy_value NEXUSGEN_AGENT_ATTACHMENT_DIR /var/lib/nas/intelligent-agent/attachments "$NAS_DEFAULT_AGENT_ATTACHMENT_DIR"
-  set_env_key_if_legacy_value AGENT_TOOLS_HOME /var/lib/nas/agent-tools-system "$NAS_DEFAULT_AGENT_TOOLS_HOME"
-  if ! grep -q '^AGENT_TOOLS_SOCKET_PATH=' "$env_file" 2>/dev/null; then
-    echo "AGENT_TOOLS_SOCKET_PATH=${NAS_RUN_DIR:-/run/nas}/agent-tools-system/agent.sock" >> "$env_file"
-  fi
-  if ! grep -q '^AGENT_TOOLS_SERVICE_NAME=' "$env_file" 2>/dev/null; then
-    echo "AGENT_TOOLS_SERVICE_NAME=agent-tools" >> "$env_file"
-  fi
   if ! grep -q '^CHAT_API_BASE_URL=' "$env_file" 2>/dev/null; then
     echo "CHAT_API_BASE_URL=http+unix://${NAS_RUN_DIR:-/run/nas}/ai-gateway.sock:/v1" >> "$env_file"
   fi
@@ -622,8 +610,6 @@ EOF
     "${NEXUSGEN_AGENT_WORKSPACE_DIR:-$NAS_DEFAULT_AGENT_WORKSPACE_DIR}" \
     "${NEXUSGEN_AGENT_ATTACHMENT_DIR:-$NAS_DEFAULT_AGENT_ATTACHMENT_DIR}" \
     "${NEXUSGEN_GENERATED_DIR:-$NAS_DEFAULT_AGENT_GENERATED_DIR}" \
-    "${AGENT_TOOLS_HOME:-$NAS_DEFAULT_AGENT_TOOLS_HOME}" \
-    "$(dirname "${AGENT_TOOLS_SOCKET_PATH:-${NAS_RUN_DIR}/agent-tools-system/agent.sock}")" \
     "$(dirname "${AI_GATEWAY_UNIX_SOCKET:-${NAS_RUN_DIR}/ai-gateway.sock}")"
 
   chmod 0755 "${NAS_CONFIG_DIR}" "${NAS_STATE_DIR}" "${NAS_LOG_DIR}" "${NAS_RUN_DIR}" "${NAS_INIT_ROOT}" || true
@@ -734,7 +720,6 @@ verify_docker_registry_pull_contract() {
     "${MM_DOCKER_ALPINE_IMAGE:-}"
     "${MM_DOCKER_PYTHON_IMAGE:-}"
     "${MM_DOCKER_DEBIAN_IMAGE:-}"
-    "${AGENT_TOOLS_SYSTEM_BASE_IMAGE:-}"
   )
   if install_uses_ai_docker_runtime; then
     images+=(
@@ -1837,13 +1822,6 @@ validate_bundle_layout() {
   # nas-mm runtime is Docker + Unix sockets. The compose stack must not publish ports.
   must_exist "$APPS_DIR/nas-mm-docker/install-mm-docker.sh"
 
-  # intelligent agent sidecar is Docker-first and socket-only.
-  must_exist "$APPS_DIR/agent-tools-system/docker-compose.yml"
-  must_exist "$APPS_DIR/agent-tools-system/Dockerfile"
-  must_exist "$APPS_DIR/agent-tools-system/package.json"
-  must_exist "$APPS_DIR/agent-tools-system/package-lock.json"
-  must_exist "$APPS_DIR/agent-tools-system/dist/index.js"
-
   must_exist "$APPS_DIR/file-gateway/bin"
   must_exist "$APPS_DIR/file-gateway/config/config.json"
   must_exist "$APPS_DIR/file-gateway/deploy/systemd/nas-file-gateway.service"
@@ -2008,65 +1986,6 @@ install_bundled_ai_model_artifacts() {
     log "installing bundled AI model artifacts"
     cp -R "$src/." "$dst/"
   fi
-}
-
-install_agent_tools_system_once() {
-  local src="$APPS_DIR/agent-tools-system"
-  local image="nexusgen/agent-tools-system:latest"
-  local images_dir="$src/images"
-  if [[ ! -d "$src" ]]; then
-    echo "[install][error] agent-tools-system bundle dir missing: $src" >&2
-    exit 1
-  fi
-  log "deploying agent-tools-system Docker sidecar"
-  rm -rf "$AGENT_TOOLS_APP_ROOT"
-  mkdir -p "$AGENT_TOOLS_APP_ROOT"
-  cp -R "$src/." "$AGENT_TOOLS_APP_ROOT/"
-
-  cat > "$AGENT_TOOLS_APP_ROOT/runtime.env" <<EOF
-NAS_SERVICE_REGISTRY_SOCKET=${NAS_SERVICE_REGISTRY_SOCKET:-${NAS_RUN_DIR:-/run/nas}/service-registry.sock}
-AGENT_TOOLS_SERVICE_NAME=${AGENT_TOOLS_SERVICE_NAME:-agent-tools}
-AGENT_TOOLS_SOCKET_PATH=${AGENT_TOOLS_SOCKET_PATH:-${NAS_RUN_DIR:-/run/nas}/agent-tools-system/agent.sock}
-AGENT_TOOLS_HOME=${AGENT_TOOLS_HOME:-$NAS_DEFAULT_AGENT_TOOLS_HOME}
-NEXUSGEN_FILE_GATEWAY_BASE_URL=${NEXUSGEN_FILE_GATEWAY_BASE_URL:-http+unix://${NAS_RUN_DIR:-/run/nas}/file-gateway.sock:/api/fs}
-EOF
-
-  if [[ ! -d "$images_dir" ]] || ! compgen -G "$images_dir/*.tar" >/dev/null; then
-    echo "[install][error] agent-tools-system image archive missing under $images_dir; rebuild installer package" >&2
-    exit 1
-  fi
-  local agent_tools_image_tar
-  for agent_tools_image_tar in "$images_dir"/*.tar; do
-    log "loading agent-tools-system image: $agent_tools_image_tar"
-    docker load -i "$agent_tools_image_tar"
-  done
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    echo "[install][error] agent-tools-system image not available after docker load: $image" >&2
-    exit 1
-  fi
-
-  cat > /etc/systemd/system/nas-agent-tools-system.service <<EOF
-[Unit]
-Description=NexusGen Agent Tools System (Docker)
-After=network-online.target docker.service nas-root.service nas-file-gateway.service
-Wants=network-online.target docker.service nas-root.service nas-file-gateway.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-EnvironmentFile=-/etc/nas/nas.env
-WorkingDirectory=$AGENT_TOOLS_APP_ROOT
-ExecStart=/usr/bin/docker compose --env-file $AGENT_TOOLS_APP_ROOT/runtime.env -f $AGENT_TOOLS_APP_ROOT/docker-compose.yml up -d
-ExecStop=/usr/bin/docker compose --env-file $AGENT_TOOLS_APP_ROOT/runtime.env -f $AGENT_TOOLS_APP_ROOT/docker-compose.yml down
-TimeoutStartSec=120
-TimeoutStopSec=45
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-  systemctl daemon-reload
-  systemctl enable nas-agent-tools-system.service
 }
 
 install_download_gateway_runtime() {
@@ -3400,7 +3319,6 @@ start_services() {
   systemctl restart nas-mdns-agent.service || systemctl start nas-mdns-agent.service || true
   systemctl start nas-file-gateway.service nas-playback-control.service nas-media-metadata.service nas-observability.service nas-audit.service || true
   systemctl start nas-infra-nats.service nas-infra-qdrant.service || true
-  systemctl start nas-agent-tools-system.service || true
   if install_uses_ai_docker_runtime; then
     systemctl restart nas-ai-runtime.service || systemctl start nas-ai-runtime.service || true
   elif install_uses_ai_ovms_runtime; then
@@ -3710,7 +3628,6 @@ main() {
   # Install core systemd units before MM deploy scripts so nas-root.service exists and
   # nas-mm-docker.service can safely reference it; MM install no longer hard-restarts before nas-root is up.
   install_systemd_services
-  install_agent_tools_system_once
   install_download_gateway_runtime
   install_safe_shutdown_guard
   deploy_index_runtime
